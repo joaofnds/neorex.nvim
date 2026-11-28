@@ -12,7 +12,7 @@ Add the checkout to your runtime path.
 vim.opt.runtimepath:prepend(vim.fn.expand("~/code/neorex.nvim"))
 ```
 
-For lazy.nvim, use the GitHub repository.
+For lazy.nvim, add this spec.
 
 ```lua
 { "joaofnds/neorex.nvim", lazy = true }
@@ -24,7 +24,7 @@ The mappings below load Neorex on first use.
 
 On macOS, Option-Command-Arrows switch Rex panes even when Neovim has another window in that direction. For Ctrl-H/J/K/L to move through both, add the bindings below on each side. [Rex pane shortcuts](https://www.superlogical.com/rex/docs/reference/mac-actions#pane)
 
-**Rex.** Add the bindings and their foreground check from [examples/rex.lua](examples/rex.lua) to the server’s `init.lua`, replacing any existing bindings for those keys. Run `rex config reload`. Rex passes the chord to Neovim when it owns the terminal and moves pane focus itself when you’re in a shell.
+**Rex.** Add the code from [examples/rex.lua](examples/rex.lua) to the server’s `init.lua`, replacing any existing bindings for those keys. Run `rex config reload`. The bindings forward the keys to Neovim when it owns the terminal and move Rex focus directly from a shell.
 
 **Neovim.** Add these Normal-mode mappings to your `init.lua`.
 
@@ -37,13 +37,13 @@ for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) d
 end
 ```
 
-If a macro crosses into a Rex pane and immediately returns, wait for Rex to focus the pane before sending the return key. Rex can deliver both queued keys to Neovim while the first focus request is in flight.
+For macros that cross a pane boundary, wait for Rex focus to change before sending the next key.
 
 Outside Rex, movement stops at the editor edge. If a chord skips an editor window, check the Rex client’s shortcuts first. An alias like `alias v=nvim` needs no configuration. If you renamed the executable itself, add its basename to `editor_names` in the Rex bindings. Over SSH, the local Rex server sees the SSH client. [Rex shortcut resolution](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts)
 
 ## Sending commands
 
-Press `<leader>ra` to choose another terminal in the current Rex window. The picker lists terminals by position and label, such as `right / top · shell` and `right / bottom · shell`. It skips minimized panes. Type a number in Neovim’s built-in prompt, or use your configured `vim.ui.select` picker.
+Press `<leader>ra` to choose a runner with `vim.ui.select`. The picker skips minimized panes and lists terminals in the current Rex window by position and label, such as `right / bottom · shell`.
 
 ```lua
 vim.keymap.set("n", "<leader>ra", function()
@@ -62,9 +62,9 @@ vim.keymap.set("x", "<leader>rs", function()
 end, { desc = "Run selection in Rex" })
 ```
 
-Use a runner with a ready prompt and one active sender. Two editors sending to the same runner at once can combine their commands because Rex receives the paste and Enter separately. Neorex pastes at the terminal cursor and presses Enter. Any command already on the prompt is submitted with the pasted text. The receiving shell or REPL determines how to execute it.
+Start with an empty prompt. Neorex pastes at the terminal cursor and presses Enter, so any text already at the prompt goes with it. Use one sender per runner to keep simultaneous commands from mixing.
 
-Neorex remembers the runner for this Neovim instance. Canceling the picker keeps the current runner. If the chosen terminal has closed or its program has exited, the picker warns and keeps the previous runner. Sending to a runner that has since closed or exited returns an error. Use `<leader>ra` to choose its replacement.
+Each Neovim instance remembers its runner. Canceling the picker or choosing an unavailable terminal keeps the previous runner. If the runner closes or its program exits, use `<leader>ra` to pick another.
 
 ## Lua API
 
@@ -89,7 +89,7 @@ Run `mise install`, then `mise run check` for formatting, lint, headless tests, 
 
 GitHub Actions runs `mise run check` on Linux and macOS for pull requests and pushes to `main`.
 
-`mise run live` exercises both workflows using the example bindings on a private Rex server. Set `REX_CLI` if the executable is outside `PATH`. Run `mise run probe:burst` for just the navigation handoff checks. Once the shell has focus, Ctrl-H must return to the same editor window. When Ctrl-L and Ctrl-H are queued together, the probe checks Rex’s routing replies against the focused pane, focus history and editor movement. The [foundation study](STUDY.md) also records a separate run through the Mac app.
+`mise run live` tests navigation and sending on a private Rex server. If `rex` is outside `PATH`, set `REX_CLI` to its executable path. `mise run probe:burst` runs just the focus handoff tests.
 
 ## License
 
