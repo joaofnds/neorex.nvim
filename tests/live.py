@@ -48,13 +48,6 @@ vim.keymap.set("n", "<F12>", function()
   }
 end)
 dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
-for _, key in ipairs({ "<C-H>", "<C-J>", "<C-K>", "<C-L>" }) do
-  local navigate = assert(vim.fn.maparg(key, "n", false, true).callback)
-  vim.keymap.set("n", key, function()
-    local _, err = navigate()
-    if err then vim.g.navigation_diagnostic = err end
-  end)
-end
 """
 
 RUNNER = """
