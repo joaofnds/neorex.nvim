@@ -6,10 +6,10 @@ Navigate between Neovim windows and [Rex](https://www.superlogical.com/rex) pane
 
 Tested on macOS with Neovim 0.12.6 and Rex 0.1.0-preview.25.
 
-Add the checkout to your runtime path.
+Add this to your `init.lua` to install with Neovim's package manager.
 
 ```lua
-vim.opt.runtimepath:prepend(vim.fn.expand("~/code/neorex.nvim"))
+vim.pack.add({ "https://github.com/joaofnds/neorex.nvim" })
 ```
 
 For lazy.nvim, add this spec.
