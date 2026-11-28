@@ -31,8 +31,7 @@ On macOS, Option-Command-Arrows switch Rex panes even when Neovim has another wi
 ```lua
 for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
   vim.keymap.set("n", "<C-" .. key .. ">", function()
-    local _, err = require("neorex").navigate(direction)
-    if err then vim.notify(err, vim.log.levels.WARN) end
+    return require("neorex").navigate(direction)
   end, { desc = "Move " .. direction })
 end
 ```
@@ -47,18 +46,15 @@ Press `<leader>ra` to choose a runner with `vim.ui.select`. The picker skips min
 
 ```lua
 vim.keymap.set("n", "<leader>ra", function()
-  local _, err = require("neorex").attach()
-  if err then vim.notify(err, vim.log.levels.WARN) end
+  return require("neorex").attach()
 end, { desc = "Attach Rex runner" })
 
 vim.keymap.set("n", "<leader>rr", function()
-  local _, err = require("neorex").send({ text = "pwd" })
-  if err then vim.notify(err, vim.log.levels.WARN) end
+  return require("neorex").send({ text = "pwd" })
 end, { desc = "Run pwd in Rex" })
 
 vim.keymap.set("x", "<leader>rs", function()
-  local _, err = require("neorex").send_selection()
-  if err then vim.notify(err, vim.log.levels.WARN) end
+  return require("neorex").send_selection()
 end, { desc = "Run selection in Rex" })
 ```
 

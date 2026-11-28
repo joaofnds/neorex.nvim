@@ -105,12 +105,14 @@ for key, split in pairs({
   end)
 end
 
-check("shows a warning from the documented attach mapping outside Rex", function()
+check("documented attach callback returns the error outside Rex", function()
   vim.env.REX_BLOCK = nil
-  vim.v.errmsg = ""
-  vim.api.nvim_feedkeys(vim.keycode("<Leader>ra"), "mx", false)
-  equal("", vim.v.errmsg)
-  assert(vim.api.nvim_exec2("messages", { output = true }).output:find("Neovim is outside Rex", 1, true))
+  local attach = vim.fn.maparg("<Leader>ra", "n", false, true).callback
+
+  local ok, err = attach()
+
+  equal(nil, ok)
+  equal("Neovim is outside Rex", err)
   no_cli()
 end)
 

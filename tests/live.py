@@ -35,7 +35,7 @@ STACKED = 'vim.cmd("belowright split")\nvim.cmd.wincmd("k")'
 NAVIGATION = """
 local notify = vim.notify
 vim.notify = function(message, level, ...)
-  if level and level >= vim.log.levels.WARN then vim.g.navigation_warning = message end
+  if level and level >= vim.log.levels.WARN then vim.g.navigation_diagnostic = message end
   return notify(message, level, ...)
 end
 vim.g.entries = 0
@@ -44,10 +44,17 @@ vim.g.checkpoint = { 0, 0, 0 }
 vim.keymap.set("n", "<F12>", function()
   vim.g.checkpoint = {
     vim.g.checkpoint[1] + 1, vim.api.nvim_get_current_win(), vim.g.entries,
-    vim.g.navigation_warning or "", vim.v.errmsg,
+    vim.g.navigation_diagnostic or "", vim.v.errmsg,
   }
 end)
 dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
+for _, key in ipairs({ "<C-H>", "<C-J>", "<C-K>", "<C-L>" }) do
+  local navigate = assert(vim.fn.maparg(key, "n", false, true).callback)
+  vim.keymap.set("n", key, function()
+    local _, err = navigate()
+    if err then vim.g.navigation_diagnostic = err end
+  end)
+end
 """
 
 RUNNER = """
@@ -103,11 +110,11 @@ return handled
         self.checkpoints += 1
         self.harness.rex("send-key", "-s", "probe", "-b", self.source, "f12")
         wait_for(lambda: int(self.harness.editor("g:checkpoint[0]")), self.checkpoints)
-        _, window, entries, warning, error = json.loads(
+        _, window, entries, diagnostic, error = json.loads(
             self.harness.editor("json_encode(g:checkpoint)")
         )
         self.harness.assertEqual(
-            (warning, error), ("", ""), "Neovim navigation diagnostics"
+            (diagnostic, error), ("", ""), "Neovim navigation diagnostics"
         )
         return Position(self.harness.focus(), window, entries)
 
