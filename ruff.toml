@@ -1,0 +1,5 @@
+include = ["*.py"]
+respect-gitignore = false
+
+[lint]
+extend-select = ["I", "B", "S101"]

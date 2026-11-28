@@ -1,0 +1,37 @@
+#!/bin/sh
+set -e
+# Keep the actual process and stdin boundary in the test.
+printf '%s\n' "$@" >> "$NEOREX_CALLS"
+[ "$1" = "--autostart=false" ] || exit 2
+shift
+case "$1" in
+  --timeout=?*) shift ;;
+  *) exit 2 ;;
+esac
+if [ "$5" = "block.event" ]; then
+  cat > "$NEOREX_PAYLOAD"
+  if [ -n "$NEOREX_PASTE_ERROR" ]; then
+    printf '%s\n' "$NEOREX_PASTE_ERROR" >&2
+    exit 1
+  fi
+fi
+if [ -n "$NEOREX_REX_ERROR" ]; then
+  printf '%s\n' "$NEOREX_REX_ERROR" >&2
+  exit 1
+fi
+if [ "$NEOREX_INTERRUPT" = 1 ]; then
+  kill -TERM "$$"
+fi
+if [ "$NEOREX_HANG" = 1 ]; then
+  exec sleep 5
+fi
+if [ "$1" = "window" ] && [ "$2" = "inspect" ]; then
+  printf '%s' "$NEOREX_VIEW"
+fi
+if [ "$5" = "com.superlogical.terminal.process" ]; then
+  printf '%s' "$NEOREX_PROCESS"
+fi
+if [ "$1" = "send-key" ] && [ -n "$NEOREX_ENTER_ERROR" ]; then
+  printf '%s\n' "$NEOREX_ENTER_ERROR" >&2
+  exit 1
+fi

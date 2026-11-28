@@ -1,0 +1,645 @@
+"""Exercise the real key dispatcher and terminal writer on a private Rex server."""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parents[1]
+REX = os.environ.get("REX_CLI") or shutil.which("rex")
+NVIM = shutil.which("nvim")
+
+
+def wait_for(read, expected):
+    deadline = time.monotonic() + 4
+    while True:
+        value = read()
+        if value == expected:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"expected {expected!r}, last observed {value!r}")
+        time.sleep(0.02)
+
+
+SIDE_BY_SIDE = 'vim.cmd("rightbelow vsplit")\nvim.cmd.wincmd("h")'
+STACKED = 'vim.cmd("belowright split")\nvim.cmd.wincmd("k")'
+
+NAVIGATION = """
+local notify = vim.notify
+vim.notify = function(message, level, ...)
+  if level and level >= vim.log.levels.WARN then vim.g.navigation_warning = message end
+  return notify(message, level, ...)
+end
+vim.g.entries = 0
+vim.api.nvim_create_autocmd("WinEnter", { callback = function() vim.g.entries = vim.g.entries + 1 end })
+vim.g.checkpoint = { 0, 0, 0 }
+vim.keymap.set("n", "<F12>", function()
+  vim.g.checkpoint = {
+    vim.g.checkpoint[1] + 1, vim.api.nvim_get_current_win(), vim.g.entries,
+    vim.g.navigation_warning or "", vim.v.errmsg,
+  }
+end)
+dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
+"""
+
+RUNNER = """
+vim.keymap.set("n", "A", function() assert(require("neorex").attach()) end)
+vim.keymap.set("x", "Q", function() assert(require("neorex").send_selection()); vim.g.selection_sent = true end)
+"""
+
+
+def stop_server(server):
+    server.terminate()
+    try:
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+
+
+class Position(NamedTuple):
+    block: str
+    window: int
+    entries: int
+
+
+class Navigation:
+    def __init__(self, harness, session_id, source):
+        self.harness = harness
+        self.session_id = session_id
+        self.source = source
+        self.checkpoints = 0
+
+    def dispatch(self, keys):
+        # One connection per sequence. Do not insert an observation between its keys.
+        script = """
+local handled = {}
+for ch in rex.args.keys:gmatch(".") do
+  local key = {key = "key_" .. ch, mods = "ctrl", consumed_mods = "", text = "",
+               unshifted_codepoint = string.byte(ch), composing = false, action = "press"}
+  local result, err = rex.call("client.key", {session_id = rex.session_id, key = key})
+  assert(result, err)
+  table.insert(handled, result.handled)
+end
+return handled
+"""
+        return json.loads(
+            self.harness.rex(
+                "do", "-s", self.session_id, "--json", "-e", script, "keys=" + keys
+            )
+        )
+
+    def position_after_input(self):
+        # Target the editor even after Rex has focused the shell. An RPC read alone
+        # can overtake keys in the editor's PTY.
+        self.checkpoints += 1
+        self.harness.rex("send-key", "-s", "probe", "-b", self.source, "f12")
+        wait_for(lambda: int(self.harness.editor("g:checkpoint[0]")), self.checkpoints)
+        _, window, entries, warning, error = json.loads(
+            self.harness.editor("json_encode(g:checkpoint)")
+        )
+        self.harness.assertEqual(
+            (warning, error), ("", ""), "Neovim navigation diagnostics"
+        )
+        return Position(self.harness.focus(), window, entries)
+
+    def move(self, key, handled, block, window, entries):
+        self.harness.assertEqual(self.dispatch(key), [handled], f"Ctrl-{key} routing")
+        self.harness.assertEqual(
+            self.position_after_input(),
+            Position(block, window, entries),
+            f"after Ctrl-{key}",
+        )
+
+
+class RexHarness(unittest.TestCase):
+    def setUp(self):
+        if not REX or not NVIM:
+            self.fail("Set REX_CLI to the rex executable and put nvim on PATH.")
+        self.directory = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="neorex-", dir="/tmp"))
+        )
+        socket = self.directory / "server.sock"
+        self.endpoint = "unix://" + str(socket)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+        for name in ("VIM", "VIMRUNTIME", "NVIM", "NVIM_APPNAME", "NVIM_LOG_FILE"):
+            self.env.pop(name, None)
+        self.env.update(REX_SERVER=self.endpoint, NEOREX_CHECKOUT=str(ROOT))
+        for name in ("CONFIG", "CACHE", "DATA", "STATE"):
+            self.env["XDG_" + name + "_HOME"] = str(self.directory / name.lower())
+        self.env.update(
+            HOME=str(self.directory),
+            ENV="/dev/null",
+            BASH_ENV="/dev/null",
+            HISTFILE="/dev/null",
+        )
+        self.env["XDG_CONFIG_DIRS"] = str(self.directory / "system-config")
+        self.env["XDG_DATA_DIRS"] = str(self.directory / "system-data")
+        self.env["XDG_RUNTIME_DIR"] = str(self.directory)
+        log = self.enterContext((self.directory / "server.log").open("w"))
+        server = subprocess.Popen(
+            [
+                REX,
+                "server",
+                "run",
+                "--listen",
+                self.endpoint,
+                "--restore=false",
+                "--state-dir",
+                str(self.directory / "rex-state"),
+                "--config",
+                str(ROOT / "examples/rex.lua"),
+            ],
+            env=self.env,
+            stdout=log,
+            stderr=log,
+        )
+        self.addCleanup(stop_server, server)
+        wait_for(socket.is_socket, True)
+
+    def rex(self, *args):
+        return subprocess.check_output(
+            [REX, "--autostart=false", "-S", self.endpoint, *args],
+            text=True,
+            timeout=5,
+            env=self.env,
+        )
+
+    def editor(self, expr):
+        return subprocess.check_output(
+            [
+                NVIM,
+                "--server",
+                str(self.directory / "editor.sock"),
+                "--remote-expr",
+                expr,
+            ],
+            text=True,
+            timeout=4,
+            env=self.env,
+        ).strip()
+
+    def lua(self, expression, argument):
+        expression = expression.replace("'", "''")
+        payload = json.dumps(argument).replace("'", "''")
+        return self.editor(f"luaeval('{expression}', json_decode('{payload}'))")
+
+    def send(self, **command):
+        result = self.lua(
+            '(function() local ok, err = require("neorex").send(_A); '
+            "return vim.json.encode({accepted=ok, error=err}) end)()",
+            command,
+        )
+        return json.loads(result)
+
+    def assert_rejected(self, response):
+        self.assertEqual(set(response), {"error"})
+        self.assertIsInstance(response["error"], str)
+        self.assertTrue(response["error"])
+
+    def call(self, method, **args):
+        return json.loads(
+            self.rex("api", "call", "-s", "probe", method, json.dumps(args))
+        )
+
+    def focus(self):
+        view = self.call("session.view")
+        return next(
+            window["focused_block_id"]
+            for window in view["windows"]
+            if window["window_id"] == view["active_window_id"]
+        )
+
+    def editor_and_shell(self, config, shell_side="right"):
+        address = self.directory / "editor.sock"
+        init = self.directory / "editor.lua"
+        init.write_text(
+            "vim.opt.runtimepath:prepend(vim.env.NEOREX_CHECKOUT)\n"
+            + config
+            + "\nvim.g.probe_ready = true\n"
+        )
+        wrapped = self.directory / ".nvim-wrapped"
+        shutil.copy2(Path(NVIM).resolve(), wrapped)
+        editor_link = self.directory / "my-editor"
+        editor_link.symlink_to(wrapped)
+        runtime = subprocess.check_output(
+            [
+                NVIM,
+                "--clean",
+                "-i",
+                "NONE",
+                "-n",
+                "--headless",
+                "+lua io.write(vim.env.VIMRUNTIME)",
+                "+qa",
+            ],
+            text=True,
+            timeout=4,
+            env=self.env,
+        )
+        session = json.loads(
+            self.rex(
+                "new",
+                "--shell=none",
+                "--json",
+                "probe",
+                "--",
+                "env",
+                "VIMRUNTIME=" + runtime,
+                str(editor_link),
+                "--clean",
+                "-n",
+                "-i",
+                "NONE",
+                "--listen",
+                str(address),
+                "-S",
+                str(init),
+            )
+        )
+        self.addCleanup(self.rex, "kill", session["session_id"])
+        source = session["initial_windows"][0]["block_ids"][0]
+        upper_shell = json.loads(
+            self.rex(
+                "split",
+                "-s",
+                "probe",
+                "--focus=false",
+                "--label=shell",
+                "--split=" + shell_side,
+                "--shell=none",
+                "--json",
+                "--",
+                "/bin/sh",
+                "-i",
+            )
+        )["block_ids"][0]
+        wait_for(address.is_socket, True)
+        wait_for(lambda: self.editor("exists('g:probe_ready')"), "1")
+        return session["session_id"], source, upper_shell
+
+    def filesystem_next_to(self, source):
+        return self.call(
+            "session.new_split",
+            anchor_id=source,
+            direction="horizontal",
+            side="before",
+            layout={"block": {"flavor": "com.superlogical.fs.fs"}},
+        )["block_ids"][0]
+
+    def exited_terminal_next_to(self, source):
+        exited = json.loads(
+            self.rex(
+                "split",
+                "-b",
+                source,
+                "--split=left",
+                "--keep-open",
+                "--shell=none",
+                "--json",
+                "--",
+                "/usr/bin/true",
+            )
+        )["block_ids"][0]
+        wait_for(
+            lambda: self.call("com.superlogical.terminal.process", block_id=exited).get(
+                "last_exit", {}
+            ),
+            {"exit_code": 0},
+        )
+        return exited
+
+    def navigation(self, layout=SIDE_BY_SIDE, shell_side="right", extra=""):
+        session_id, source, shell = self.editor_and_shell(
+            layout + "\n" + NAVIGATION + extra, shell_side
+        )
+        return Navigation(self, session_id, source), shell
+
+
+class NavigationHandoff(RexHarness):
+    def test_queued_keys_reach_their_reported_destinations(self):
+        nav, shell = self.navigation()
+        left = int(self.editor("win_getid()"))
+        right = int(self.editor("win_getid(winnr('l'))"))
+        self.assertNotEqual(left, right)
+        self.assertEqual(nav.dispatch("l"), [False])
+        start = Position(nav.source, right, 1)
+        self.assertEqual(nav.position_after_input(), start)
+
+        handled = nav.dispatch("lh")
+        finish = nav.position_after_input()
+        previous = self.call("focus_history.reverse").get("block_id")
+
+        if handled == [False, False]:
+            self.assertEqual((finish, previous), (Position(shell, left, 2), nav.source))
+            print(
+                "Private Rex forwarded both queued keys. Neovim moved left and Rex focused the shell."
+            )
+        else:
+            self.assertEqual(handled, [False, True])
+            self.assertEqual((finish, previous), (start, shell))
+            print(
+                "Private Rex handled the queued return key after the shell gained focus."
+            )
+
+    def test_grid_navigation_returns_to_the_same_window_after_shell_focus(self):
+        nav, shell = self.navigation("""
+vim.cmd("rightbelow vsplit")
+vim.cmd("belowright split")
+vim.cmd.wincmd("h")
+vim.cmd("belowright split")
+vim.cmd.wincmd("k")
+""")
+        windows = json.loads(
+            self.editor(
+                "json_encode(map(getwininfo(), {_, w -> [w.winrow, w.wincol, w.winid]}))"
+            )
+        )
+        top_left, top_right, bottom_left, bottom_right = [w[2] for w in sorted(windows)]
+        self.assertEqual(nav.position_after_input(), Position(nav.source, top_left, 0))
+        nav.move("l", False, nav.source, top_right, 1)
+        nav.move("l", False, shell, top_right, 1)
+        nav.move("h", True, nav.source, top_right, 1)
+        nav.move("j", False, nav.source, bottom_right, 2)
+        nav.move("h", False, nav.source, bottom_left, 3)
+        nav.move("k", False, nav.source, top_left, 4)
+
+
+class RexWorkflows(RexHarness):
+    def test_keys_cross_editor_and_rex_panes(self):
+        nav, shell = self.navigation()
+        ready = self.directory / "reading"
+        received = self.directory / "shell-input"
+        reader = (
+            f"stty raw -echo && touch {shlex.quote(str(ready))} && IFS= read -r keys && "
+            f'printf %s "$keys" > {shlex.quote(str(received))}; stty sane\r'
+        )
+        self.rex("send", "-s", "probe", "-b", shell, reader)
+        wait_for(ready.is_file, True)
+        left = int(self.editor("win_getid()"))
+        right = int(self.editor("win_getid(winnr('l'))"))
+        self.assertNotEqual(left, right)
+        self.assertEqual(nav.position_after_input(), Position(nav.source, left, 0))
+
+        nav.move("l", False, nav.source, right, 1)
+        nav.move("l", False, shell, right, 1)
+        nav.move("l", True, shell, right, 1)
+        nav.move("h", True, nav.source, right, 1)
+        nav.move("h", False, nav.source, left, 2)
+        self.rex("send", "-s", "probe", "-b", shell, "end\n")
+        wait_for(received.is_file, True)
+        wait_for(received.read_bytes, b"end")
+
+        filesystem = self.filesystem_next_to(nav.source)
+        nav.move("h", False, filesystem, left, 2)
+        nav.move("l", True, nav.source, left, 2)
+        self.rex("block", "close", "-s", "probe", filesystem)
+
+        exited = self.exited_terminal_next_to(nav.source)
+        self.assertEqual(self.focus(), exited)
+        nav.move("l", True, nav.source, left, 2)
+
+    def test_vertical_keys_cross_into_the_shell_below_and_back(self):
+        nav, shell = self.navigation(STACKED, "below")
+        top = int(self.editor("win_getid()"))
+        bottom = int(self.editor("win_getid(winnr('j'))"))
+        self.assertNotEqual(top, bottom)
+        nav.move("j", False, nav.source, bottom, 1)
+        nav.move("j", False, shell, bottom, 1)
+        nav.move("k", True, nav.source, bottom, 1)
+        nav.move("k", False, nav.source, top, 2)
+
+    def test_vertical_keys_cross_into_the_shell_above_and_back(self):
+        nav, shell = self.navigation(STACKED, "above")
+        top = int(self.editor("win_getid()"))
+        nav.move("k", False, shell, top, 0)
+        nav.move("j", True, nav.source, top, 0)
+
+    def test_observer_detects_a_return_key_delivered_to_the_busy_editor(self):
+        nav, shell = self.navigation(
+            extra="""
+vim.keymap.set("n", "<F11>", function()
+  vim.fn.writefile({}, vim.env.HOME .. "/holding")
+  vim.g.released = vim.wait(10000, function()
+    return vim.uv.fs_stat(vim.env.HOME .. "/release") ~= nil
+  end, 10, true)
+end)
+"""
+        )
+        left = int(self.editor("win_getid()"))
+        self.assertEqual(nav.dispatch("l"), [False])
+        before = nav.position_after_input()
+        self.assertEqual(before.entries, 1)
+
+        self.rex("send-key", "-s", "probe", "-b", nav.source, "f11")
+        try:
+            wait_for((self.directory / "holding").exists, True)
+            self.assertEqual(nav.dispatch("l"), [False])
+            # Deliberately deliver the return key to the wrong recipient.
+            self.rex("send-key", "-s", "probe", "-b", nav.source, "ctrl+h")
+            self.assertEqual(self.focus(), nav.source)
+        finally:
+            (self.directory / "release").touch()
+
+        self.assertEqual(nav.position_after_input(), Position(shell, left, 2))
+        self.assertEqual(self.editor("g:released"), "true")
+
+    def test_repeated_keys_move_inside_the_editor(self):
+        nav, _ = self.navigation()
+        left = int(self.editor("win_getid()"))
+        keys = "lh" * 50
+        samples = []
+        for batch in range(1, 6):
+            start = time.monotonic_ns()
+            self.assertEqual(nav.dispatch(keys), [False] * len(keys))
+            self.assertEqual(
+                nav.position_after_input(),
+                Position(nav.source, left, batch * len(keys)),
+            )
+            samples.append((time.monotonic_ns() - start) / 1e6 / len(keys))
+        print(
+            f"5 x 100 host-routed keys, median {statistics.median(samples):.3f} ms/key"
+        )
+
+    def picker_rows(self, source):
+        screen = self.rex("capture", "-s", "probe", "-b", source)
+        return re.findall(r"^\s*(\d+):\s*([^\n]+)", screen, re.MULTILINE)
+
+    def test_runner_survives_a_choice_that_exits_while_the_picker_is_open(self):
+        _, source, runner = self.editor_and_shell("""
+vim.keymap.set("n", "A", function()
+  assert(require("neorex").attach(function(id) vim.g.attached = id end))
+end)
+vim.notify = function(message, level)
+  if level == vim.log.levels.WARN then vim.g.warning = message end
+end
+""")
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+a")
+        wait_for(lambda: len(self.picker_rows(source)), 1)
+        self.rex("send-key", "-s", "probe", "-b", source, "1", "enter")
+        wait_for(lambda: self.editor("get(g:, 'attached', '')"), runner)
+
+        ending = json.loads(
+            self.rex(
+                "split",
+                "-b",
+                runner,
+                "--keep-open",
+                "--focus=false",
+                "--label=ending",
+                "--shell=none",
+                "--json",
+                "--",
+                "/bin/sh",
+                "-i",
+            )
+        )["block_ids"][0]
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+a")
+        wait_for(lambda: len(self.picker_rows(source)), 2)
+        (choice,) = [n for n, label in self.picker_rows(source) if "ending" in label]
+        self.rex("send", "-s", "probe", "-b", ending, "exit\r")
+        wait_for(
+            lambda: self.call("com.superlogical.terminal.process", block_id=ending)[
+                "last_exit"
+            ],
+            {"exit_code": 0},
+        )
+
+        self.rex("send-key", "-s", "probe", "-b", source, choice, "enter")
+        wait_for(
+            lambda: self.editor("get(g:, 'warning', '')"),
+            "the Rex terminal's program has exited",
+        )
+        self.assertEqual(self.editor("g:attached"), runner)
+        marker = self.directory / "previous-runner"
+        self.assertEqual(
+            self.send(text="touch " + shlex.quote(str(marker))), {"accepted": True}
+        )
+        wait_for(marker.is_file, True)
+        self.assertEqual(self.focus(), source)
+
+    def test_runner_receives_commands_and_selections_without_focus(self):
+        _, source, upper_shell = self.editor_and_shell(RUNNER)
+
+        def place():
+            return self.editor(
+                'string([win_getid(), getcurpos(), mode(), getpos("v"), getreg(nr2char(34))])'
+            )
+
+        runner = json.loads(
+            self.rex(
+                "split",
+                "-b",
+                upper_shell,
+                "--split=below",
+                "--focus=false",
+                "--label=shell",
+                "--shell=none",
+                "--json",
+                "--",
+                "env",
+                "NEOREX_PROBE_TARGET=bottom",
+                "/bin/sh",
+                "-i",
+            )
+        )["block_ids"][0]
+        other_window = json.loads(
+            self.rex(
+                "window",
+                "new",
+                "-s",
+                "probe",
+                "--json",
+                "--shell=none",
+                "--",
+                "/bin/cat",
+            )
+        )
+        self.assertEqual(self.focus(), other_window["block_ids"][0])
+        before = place()
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+a")
+
+        wait_for(lambda: len(self.picker_rows(source)), 2)
+        rows = self.picker_rows(source)
+        if not all("shell" in label for _, label in rows):
+            raise AssertionError(f"expected two shells in the picker, got {rows!r}")
+        (choice,) = [number for number, label in rows if "bottom" in label.lower()]
+        self.rex("send-key", "-s", "probe", "-b", source, choice, "enter")
+        wait_for(place, before)
+        self.assertEqual(self.focus(), other_window["block_ids"][0])
+        self.rex("window", "close", "-s", "probe", other_window["window_id"])
+        self.assertEqual(self.focus(), source)
+        marker = self.directory / "command"
+        command = 'printf %s "$NEOREX_PROBE_TARGET" > ' + shlex.quote(str(marker))
+
+        before = place()
+        self.assertEqual(self.send(text=command), {"accepted": True})
+        wait_for(marker.exists, True)
+        wait_for(marker.read_text, "bottom")
+        self.assertEqual(place(), before)
+        self.assertEqual(self.focus(), source)
+
+        # In raw mode the receiver observes Rex's paste framing and the independent Enter.
+        received = self.directory / "received"
+        ready = self.directory / "ready"
+        selection = ["first", "\tsecond λ"]
+        expected = b"\x1b[200~" + "\n".join(selection).encode() + b"\x1b[201~\r!"
+        reader = (
+            r"stty raw -echo && printf '\033[?2004h' && "
+            f"touch {shlex.quote(str(ready))} && dd bs=1 count={len(expected)} "
+            f"of={shlex.quote(str(received))} 2>/dev/null; stty sane"
+        )
+        self.assertEqual(self.send(text=reader), {"accepted": True})
+        wait_for(ready.exists, True)
+        self.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, _A)", selection)
+        self.rex("send-key", "-s", "probe", "-b", source, "g", "g", "shift+v", "j")
+        wait_for(lambda: self.editor("mode()"), "V")
+        before = place()
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+q")
+        wait_for(lambda: self.editor("exists('g:selection_sent')"), "1")
+        self.rex("send", "-s", "probe", "-b", runner, "!")
+        wait_for(received.exists, True)
+        wait_for(received.read_bytes, expected)
+        self.assertEqual(place(), before)
+        self.assertEqual(self.focus(), source)
+
+        sibling_ready = self.directory / "sibling-ready"
+        sibling_input = self.directory / "sibling-input"
+        self.rex(
+            "send",
+            "-s",
+            "probe",
+            "-b",
+            upper_shell,
+            f"touch {shlex.quote(str(sibling_ready))} && IFS= read -r line && "
+            f'printf %s "$line" > {shlex.quote(str(sibling_input))}\r',
+        )
+        wait_for(sibling_ready.exists, True)
+        self.rex("block", "close", "-s", "probe", runner)
+        self.rex("block", "rename", "-s", "probe", upper_shell, runner)
+        self.assert_rejected(self.send(text="unexpected-input"))
+
+        self.rex("send", "-s", "probe", "-b", upper_shell, "barrier\r")
+        wait_for(sibling_input.exists, True)
+        wait_for(sibling_input.read_bytes, b"barrier")
+        self.assertEqual(self.focus(), source)
+        filesystem = self.filesystem_next_to(source)
+        self.assert_rejected(self.send(text="probe", block=filesystem))
+        exited = self.exited_terminal_next_to(source)
+        self.assertEqual(
+            self.send(text="probe", block=exited),
+            {"error": "the Rex terminal's program has exited"},
+        )
+        print("Runner command, bracketed selection and closed-target check passed")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

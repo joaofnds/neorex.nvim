@@ -1,0 +1,46 @@
+[tools]
+ast-grep = "0.51.3"
+neovim = "0.12.6"
+lua-language-server = "3.19.2"
+stylua = "2.6.0"
+python = "3.15.2"
+ruff = "0.17.6"
+shellcheck = "0.11.0"
+
+[tasks.check]
+description = "Check formatting, static diagnostics, behavior, and startup"
+run = [{ task = "format:check" }, { task = "lint" }, { task = "test" }, { task = "profile" }]
+
+[tasks.format]
+description = "Format Lua and Python"
+run = ["stylua --no-ignore-vcs --allow-hidden --glob '**/*.lua' --glob '!**/.git/**' --verify .", "ruff format --no-cache ."]
+
+[tasks."format:check"]
+description = "Check Lua and Python formatting without writing files"
+run = ["stylua --no-ignore-vcs --allow-hidden --glob '**/*.lua' --glob '!**/.git/**' --check .", "ruff format --no-cache --check ."]
+
+[tasks.lint]
+description = "Check Lua types and diagnostics, Python, shell scripts, and suppression directives"
+run = [
+  "python3 -I tests/directives.py",
+  "python3 -I scripts/check-directives.py",
+  "sh scripts/check-env.sh sh scripts/check-lua.sh",
+  "ruff check --no-cache --ignore-noqa .",
+  "env -u SHELLCHECK_OPTS shellcheck --norc scripts/*.sh tests/bin/rex",
+]
+
+[tasks.test]
+description = "Run the isolated Neovim checks"
+run = "sh scripts/check-env.sh sh scripts/check-nvim.sh tests/check.lua"
+
+[tasks.profile]
+description = "Measure plugin loading and mapped window movement"
+run = "sh scripts/check-env.sh sh scripts/check-nvim.sh tests/profile.lua"
+
+[tasks.live]
+description = "Exercise the workflows and check immediate key reversal on a private Rex server"
+run = "env -u VIM -u VIMRUNTIME python3 -I tests/live.py"
+
+[tasks."probe:burst"]
+description = "Check a confirmed focus handoff and back-to-back keys on a private Rex server"
+run = "env -u VIM -u VIMRUNTIME python3 -I tests/live.py NavigationHandoff"
