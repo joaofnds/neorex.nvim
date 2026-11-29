@@ -12,10 +12,12 @@ local layout = require("neorex.layout")
 ---@class NeorexRexDeps
 ---@field env? table
 ---@field system? fun(cmd: string[], opts?: table): table
+---@field wait_timeout_ms? integer
 
 ---@class NeorexRexClient : NeorexRunnerRex
 ---@field private _env table
 ---@field private _system fun(cmd: string[], opts?: table): table
+---@field private _wait_timeout_ms integer
 local Client = {}
 Client.__index = Client
 
@@ -139,7 +141,7 @@ function Client:exec(args, stdin)
     }
   end
 
-  local result = process:wait(1000)
+  local result = process:wait(self._wait_timeout_ms)
   local err = classify_exit(result)
   if err then
     return nil, err
@@ -348,6 +350,7 @@ function M.new(deps)
   local client = {
     _env = options.env or vim.env,
     _system = options.system or vim.system,
+    _wait_timeout_ms = options.wait_timeout_ms or 1000,
   }
 
   return setmetatable(client, Client)

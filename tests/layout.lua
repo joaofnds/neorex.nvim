@@ -32,7 +32,7 @@ return function(suite)
     }
   end
 
-  local root = suite.scope("neorex.layout")
+  local root = suite.unit_scope("neorex.layout")
 
   root.describe("valid_block_id", function(s)
     s.test("accepts lowercase and uppercase UUID block IDs", function()

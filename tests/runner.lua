@@ -559,7 +559,7 @@ return function(suite)
     }, is_before)
   end
 
-  local root = suite.scope("neorex.runner")
+  local root = suite.unit_scope("neorex.runner")
 
   root.describe("target", function(s)
     s.test("returns the attached runner block ID", function()

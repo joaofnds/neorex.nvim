@@ -8,8 +8,22 @@ local floating_block = "block:01a10d99-0c06-7795-bf67-798ce4c36a36"
 local failures = {}
 local count = 0
 
+vim.ui_attach(vim.api.nvim_create_namespace("neorex-test-messages"), { ext_messages = true }, function() end)
+
 local function set_picker(select)
   vim.ui.select = select
+end
+
+local function record_test(name, ok, err)
+  count = count + 1
+  if not ok then
+    table.insert(failures, name .. "\n" .. err)
+  end
+end
+
+local function unit_check(name, run)
+  local ok, err = xpcall(run, debug.traceback)
+  record_test(name, ok, err)
 end
 
 local function check(name, run)
@@ -44,28 +58,33 @@ local function check(name, run)
 
   local ok, err = xpcall(run, debug.traceback)
   set_picker(select)
-  count = count + 1
-  if not ok then
-    table.insert(failures, name .. "\n" .. err)
-  end
+  record_test(name, ok, err)
 end
 
-local function scope(prefix)
+local function make_scope(runner_fn, prefix)
   local scoped = {}
 
   function scoped.test(name, fn)
-    check(prefix .. " > " .. name, fn)
+    runner_fn(prefix .. " > " .. name, fn)
   end
 
   function scoped.when(condition, fn)
-    fn(scope(prefix .. " > when " .. condition))
+    fn(make_scope(runner_fn, prefix .. " > when " .. condition))
   end
 
   function scoped.describe(name, fn)
-    fn(scope(prefix .. " > " .. name))
+    fn(make_scope(runner_fn, prefix .. " > " .. name))
   end
 
   return scoped
+end
+
+local function scope(prefix)
+  return make_scope(check, prefix)
+end
+
+local function unit_scope(prefix)
+  return make_scope(unit_check, prefix)
 end
 
 local function equal(expected, actual)
@@ -341,34 +360,34 @@ root.describe("commands", function(s)
 end)
 
 root.describe("navigation", function(s)
-  for direction, split in pairs({
-    left = "rightbelow vsplit",
-    right = "leftabove vsplit",
-    up = "rightbelow split",
-    down = "leftabove split",
+  for _, case in ipairs({
+    { direction = "left", split = "rightbelow vsplit" },
+    { direction = "right", split = "leftabove vsplit" },
+    { direction = "up", split = "rightbelow split" },
+    { direction = "down", split = "leftabove split" },
   }) do
-    s.test("moves " .. direction .. " inside Neovim without contacting Rex", function()
+    s.test("moves " .. case.direction .. " inside Neovim without contacting Rex", function()
       local neighbor = vim.api.nvim_get_current_win()
-      vim.cmd(split)
+      vim.cmd(case.split)
 
-      assert(neorex.navigate(direction))
+      assert(neorex.navigate(case.direction))
 
       equal(neighbor, vim.api.nvim_get_current_win())
       no_cli()
     end)
   end
 
-  for key, split in pairs({
-    h = "rightbelow vsplit",
-    l = "leftabove vsplit",
-    j = "leftabove split",
-    k = "rightbelow split",
+  for _, case in ipairs({
+    { key = "h", split = "rightbelow vsplit" },
+    { key = "l", split = "leftabove vsplit" },
+    { key = "j", split = "leftabove split" },
+    { key = "k", split = "rightbelow split" },
   }) do
-    s.test("moves to the neighbor using the documented Ctrl-" .. key .. " mapping", function()
+    s.test("moves to the neighbor using the documented Ctrl-" .. case.key .. " mapping", function()
       local neighbor = vim.api.nvim_get_current_win()
-      vim.cmd(split)
+      vim.cmd(case.split)
 
-      vim.api.nvim_feedkeys(vim.keycode("<C-" .. key .. ">"), "mx", false)
+      vim.api.nvim_feedkeys(vim.keycode("<C-" .. case.key .. ">"), "mx", false)
 
       equal(neighbor, vim.api.nvim_get_current_win())
       no_cli()
@@ -445,35 +464,43 @@ root.describe("navigation", function(s)
 end)
 
 root.describe("host keybinding", function(s)
-  for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
-    s.test("moves Rex focus " .. direction .. " from a shell", function()
-      equal({ true, direction }, host_key(key, { foreground = { name = "sh" } }))
+  for _, case in ipairs({
+    { key = "h", direction = "left" },
+    { key = "j", direction = "down" },
+    { key = "k", direction = "up" },
+    { key = "l", direction = "right" },
+  }) do
+    s.test("moves Rex focus " .. case.direction .. " from a shell", function()
+      equal({ true, case.direction }, host_key(case.key, { foreground = { name = "sh" } }))
     end)
   end
 
-  for name, foreground in pairs({
-    neovim = { name = "nvim" },
-    lunarvim = { name = "lvim" },
-    wrapped = { name = ".nvim-wrapped" },
-    symlink = { name = "build-42", path = "/opt/build-42", invoked_path = "/bin/nvim" },
-    executable = { name = "edit", path = "/opt/nvim", argv0 = "work" },
-    argv0 = { name = "", argv0 = [[C:\Tools\NVIMDIFF.EXE]] },
-    unidentified = {},
+  for _, case in ipairs({
+    { name = "neovim", foreground = { name = "nvim" } },
+    { name = "lunarvim", foreground = { name = "lvim" } },
+    { name = "wrapped", foreground = { name = ".nvim-wrapped" } },
+    { name = "symlink", foreground = { name = "build-42", path = "/opt/build-42", invoked_path = "/bin/nvim" } },
+    { name = "executable", foreground = { name = "edit", path = "/opt/nvim", argv0 = "work" } },
+    { name = "argv0", foreground = { name = "", argv0 = [[C:\Tools\NVIMDIFF.EXE]] } },
+    { name = "unidentified", foreground = {} },
   }) do
-    s.test("forwards the original Rex chord for " .. name, function()
-      equal({ false }, host_key("h", { foreground = foreground }))
+    s.test("forwards the original Rex chord for " .. case.name, function()
+      equal({ false }, host_key("h", { foreground = case.foreground }))
     end)
   end
 
-  for name, foreground in pairs({
-    ["a similar name"] = { name = "nvim-lsp" },
-    ["another editor"] = { name = "vim" },
-    ["a known executable with a misleading argv0"] = { name = "sh", path = "/bin/sh", argv0 = "nvim" },
-    ["a known name with a misleading argv0"] = { name = "sh", argv0 = "nvim" },
-    ["a script launched by the editor"] = { name = "sh", script = "/opt/nvim" },
+  for _, case in ipairs({
+    { name = "a similar name", foreground = { name = "nvim-lsp" } },
+    { name = "another editor", foreground = { name = "vim" } },
+    {
+      name = "a known executable with a misleading argv0",
+      foreground = { name = "sh", path = "/bin/sh", argv0 = "nvim" },
+    },
+    { name = "a known name with a misleading argv0", foreground = { name = "sh", argv0 = "nvim" } },
+    { name = "a script launched by the editor", foreground = { name = "sh", script = "/opt/nvim" } },
   }) do
-    s.test("moves Rex focus for " .. name, function()
-      equal({ true, "left" }, host_key("h", { foreground = foreground, ancestors = { { name = "nvim" } } }))
+    s.test("moves Rex focus for " .. case.name, function()
+      equal({ true, "left" }, host_key("h", { foreground = case.foreground, ancestors = { { name = "nvim" } } }))
     end)
   end
 
@@ -524,6 +551,17 @@ root.describe("runner integration", function(s)
       pasted(runner, "pwd")
     end)
 
+    local function capture_picker_labels()
+      local labels
+      set_picker(function(items, opts)
+        labels = vim.tbl_map(opts.format_item, items)
+      end)
+
+      assert(neorex.attach())
+
+      return labels
+    end
+
     a.test("uses Rex's horizontal presentation for an unknown split direction", function()
       seed_window({
         layers = {
@@ -535,12 +573,8 @@ root.describe("runner integration", function(s)
           floating(terminal(runner)),
         },
       })
-      local labels
-      set_picker(function(items, opts)
-        labels = vim.tbl_map(opts.format_item, items)
-      end)
 
-      assert(neorex.attach())
+      local labels = capture_picker_labels()
 
       equal({ "right · shell", "float 1 (right) · shell" }, labels)
     end)
@@ -554,12 +588,8 @@ root.describe("runner integration", function(s)
           floating(terminal(other), { bounds = { 0, 0.3, 0.3, 0.5 } }),
         },
       })
-      local labels
-      set_picker(function(items, opts)
-        labels = vim.tbl_map(opts.format_item, items)
-      end)
 
-      assert(neorex.attach())
+      local labels = capture_picker_labels()
 
       equal({ "float 1 (right) · shell", "float 3 (left) · shell" }, labels)
     end)
@@ -572,12 +602,8 @@ root.describe("runner integration", function(s)
           floating(terminal(other), { bounds = { 0, 0.1, 0.4, 0.8 } }),
         },
       })
-      local labels
-      set_picker(function(items, opts)
-        labels = vim.tbl_map(opts.format_item, items)
-      end)
 
-      assert(neorex.attach())
+      local labels = capture_picker_labels()
 
       equal({ "float 1 (right) · shell", "float 2 (left) · shell" }, labels)
     end)
@@ -585,12 +611,8 @@ root.describe("runner integration", function(s)
     a.test("includes working directories for duplicate terminal labels", function()
       seed_runner_window()
       vim.env.NEOREX_PROCESS = '{"last_exit":null,"foreground":{"cwd":"/work/project"}}'
-      local labels
-      set_picker(function(items, opts)
-        labels = vim.tbl_map(opts.format_item, items)
-      end)
 
-      assert(neorex.attach())
+      local labels = capture_picker_labels()
 
       equal({ "right / top · shell · /work/project", "right / bottom · shell · /work/project" }, labels)
     end)
@@ -603,12 +625,8 @@ root.describe("runner integration", function(s)
           floating(terminal(other)),
         },
       })
-      local labels
-      set_picker(function(items, opts)
-        labels = vim.tbl_map(opts.format_item, items)
-      end)
 
-      assert(neorex.attach())
+      local labels = capture_picker_labels()
 
       equal({ "tiled · shell", "float 2 (right) · shell" }, labels)
     end)
@@ -1388,16 +1406,9 @@ root.describe("cli boundary", function(s)
     assert(ok == nil and type(err) == "string")
     no_cli()
   end)
-
-  s.test("times out an unresponsive Rex command without retrying", function()
-    vim.env.NEOREX_HANG = "1"
-
-    equal({ nil, "timed out waiting for rex" }, { neorex.navigate("left") })
-    recorded_calls({ "focus", "-s", editor, "left" })
-  end)
 end)
 
-local suite = { check = check, equal = equal, scope = scope }
+local suite = { check = check, equal = equal, scope = scope, unit_scope = unit_scope }
 dofile("tests/layout.lua")(suite)
 dofile("tests/rex.lua")(suite)
 dofile("tests/runner.lua")(suite)

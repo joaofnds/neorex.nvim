@@ -79,7 +79,8 @@ return function(suite)
     suite.equal(expected_params, vim.json.decode(call.cmd[9]))
   end
 
-  local root = suite.scope("neorex.rex")
+  local root = suite.unit_scope("neorex.rex")
+  local boundary_root = suite.scope("neorex.rex")
 
   root.describe("environment", function(s)
     s.describe("inside", function(d)
@@ -710,7 +711,7 @@ return function(suite)
     end)
   end)
 
-  root.describe("default", function(s)
+  boundary_root.describe("default", function(s)
     s.test("returns the same client instance across calls", function()
       local rex = require("neorex.rex")
 
@@ -718,7 +719,7 @@ return function(suite)
     end)
   end)
 
-  root.describe("process boundary contract", function(s)
+  boundary_root.describe("process boundary contract", function(s)
     local exit_cases = {
       {
         name = "classifies exit code 1 with stderr as unconfirmed",
@@ -790,6 +791,20 @@ return function(suite)
       suite.equal(nil, output)
       assert(err ~= nil and err.kind == "not_started" and type(err.message) == "string" and err.message ~= "")
       suite.equal(nil, err.exit_code)
+    end)
+
+    s.test("times out an unresponsive process without retrying", function()
+      local rex = require("neorex.rex")
+      vim.env.NEOREX_HANG = "1"
+
+      local output, err = rex.new({ wait_timeout_ms = 50 }):exec({ "focus", "-s", editor, "left" })
+
+      suite.equal(nil, output)
+      suite.equal({ kind = "unconfirmed", message = "timed out waiting for rex", exit_code = 124 }, err)
+      suite.equal(
+        { "--autostart=false", "--timeout=750ms", "focus", "-s", editor, "left" },
+        vim.fn.readfile(vim.env.NEOREX_CALLS)
+      )
     end)
   end)
 end
