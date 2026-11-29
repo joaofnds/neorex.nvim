@@ -12,6 +12,8 @@ end
 local function check(name, run)
   package.loaded.neorex = nil
   package.loaded["neorex.commands"] = nil
+  package.loaded["neorex.layout"] = nil
+  package.loaded["neorex.rex"] = nil
   package.loaded["neorex.runner"] = nil
   neorex = require("neorex")
   local select = vim.ui.select
@@ -27,6 +29,7 @@ local function check(name, run)
   vim.env.NEOREX_CALLS = vim.fn.tempname()
   vim.env.NEOREX_PAYLOAD = vim.fn.tempname()
   vim.env.NEOREX_REX_ERROR = nil
+  vim.env.NEOREX_REX_EXIT_CODE = nil
   vim.env.NEOREX_INTERRUPT = nil
   vim.env.NEOREX_HANG = nil
   vim.env.NEOREX_VIEW = nil
@@ -1234,6 +1237,28 @@ check("times out an unresponsive Rex command without retrying", function()
   equal({ nil, "timed out waiting for rex" }, { neorex.navigate("left") })
   recorded_calls({ "focus", "-s", editor, "left" })
 end)
+
+local function scope(prefix)
+  local scoped = {}
+
+  function scoped.test(name, fn)
+    check(prefix .. " > " .. name, fn)
+  end
+
+  function scoped.when(condition, fn)
+    fn(scope(prefix .. " > when " .. condition))
+  end
+
+  function scoped.describe(name, fn)
+    fn(scope(prefix .. " > " .. name))
+  end
+
+  return scoped
+end
+
+local suite = { check = check, equal = equal, scope = scope }
+dofile("tests/layout.lua")(suite)
+dofile("tests/rex.lua")(suite)
 
 assert(#failures == 0, table.concat(failures, "\n"))
 assert(count > 0, "no Neorex checks ran")

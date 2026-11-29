@@ -15,9 +15,11 @@ if [ "$5" = "block.event" ]; then
     exit 1
   fi
 fi
-if [ -n "$NEOREX_REX_ERROR" ]; then
-  printf '%s\n' "$NEOREX_REX_ERROR" >&2
-  exit 1
+if [ -n "$NEOREX_REX_ERROR" ] || [ -n "$NEOREX_REX_EXIT_CODE" ]; then
+  if [ -n "$NEOREX_REX_ERROR" ]; then
+    printf '%s\n' "$NEOREX_REX_ERROR" >&2
+  fi
+  exit "${NEOREX_REX_EXIT_CODE:-1}"
 fi
 if [ "$NEOREX_INTERRUPT" = 1 ]; then
   kill -TERM "$$"
@@ -34,7 +36,7 @@ fi
 if [ "$5" = "com.superlogical.terminal.process" ]; then
   if [ "$6" = "{\"block_id\":\"$NEOREX_MISSING_TERMINAL\"}" ]; then
     printf '%s\n' 'block no longer exists' >&2
-    exit 1
+    exit 3
   fi
   printf '%s' "$NEOREX_PROCESS"
 fi
