@@ -281,7 +281,7 @@ local function single(block)
   return { kind = "tiled", blocks = { block }, layout = { block_id = block.block_id } }
 end
 
-local function picker(on_attach)
+local function seed_runner_window()
   local note = { block_id = "block:01a10d99-0c06-7795-bf67-798ce4c36a34", creator_name = "note" }
   local split = {
     direction = "horizontal",
@@ -301,7 +301,10 @@ local function picker(on_attach)
       minimized,
     },
   })
+end
 
+local function picker(on_attach)
+  seed_runner_window()
   local choose
   set_picker(function(items, opts, on_choice)
     local labels = vim.tbl_map(opts.format_item, items)
@@ -327,6 +330,46 @@ local function attach_runner()
   recorded_calls(inspect_process(runner))
   vim.fn.delete(vim.env.NEOREX_CALLS)
 end
+
+check("canceling the picker opened by run leaves the command unsent", function()
+  seed_runner_window()
+  local choose
+  set_picker(function(_, _, on_choice)
+    choose = on_choice
+  end)
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xr"), "mx", false)
+  assert(choose, "runner picker did not open")(nil, nil)
+
+  equal("", vim.v.errmsg)
+  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+end)
+
+check("run sends to the terminal chosen after the mapping returns", function()
+  seed_runner_window()
+  local choose
+  set_picker(function(items, _, on_choice)
+    choose = function()
+      on_choice(items[2], 2)
+    end
+  end)
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xr"), "mx", false)
+  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+
+  assert(choose, "runner picker did not open")
+  vim.api.nvim_feedkeys("pwd\r", "n", false)
+  choose()
+
+  recorded_calls(
+    { "window", "inspect", "-s", editor, "--json" },
+    inspect_process(runner),
+    inspect_process(runner),
+    paste,
+    enter(runner)
+  )
+  pasted(runner, "pwd")
+end)
 
 check("rejects an unexpected target before closing the runner", function()
   attach_runner()

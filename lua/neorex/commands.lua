@@ -5,6 +5,10 @@ local runner = require("neorex.runner")
 local M = {}
 local remembered_command
 
+local function report(message)
+  vim.api.nvim_echo({ { "Neorex: " .. message } }, true, { err = true })
+end
+
 local function focus_back()
   local previous = vim.fn.winnr("#")
   if previous > 0 and previous ~= vim.fn.winnr() then
@@ -23,12 +27,7 @@ local function focus_back()
   return rex.call("focus_history.reverse")
 end
 
-local function run()
-  local block, err = runner.target()
-  if not block then
-    return nil, err
-  end
-
+local function run_in(block)
   if not remembered_command then
     local input = vim.fn.input("Runner command: ")
     if input == "" then
@@ -39,6 +38,20 @@ local function run()
   end
 
   return neorex.send({ block = block, text = remembered_command })
+end
+
+local function run()
+  local block = runner.target()
+  if block then
+    return run_in(block)
+  end
+
+  return neorex.attach(function(chosen)
+    local _, err = run_in(chosen)
+    if err then
+      report(err)
+    end
+  end)
 end
 
 local function forget()
@@ -111,10 +124,6 @@ end
 
 local function names(items)
   return table.concat(matching(items, ""), "|")
-end
-
-local function report(message)
-  vim.api.nvim_echo({ { "Neorex: " .. message } }, true, { err = true })
 end
 
 function M.execute(args)

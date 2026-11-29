@@ -683,6 +683,23 @@ class CommandWorkflows(RexHarness):
             split["ratio"],
         )
 
+    def test_run_with_no_runner_opens_the_picker_and_runs_in_the_chosen_terminal(self):
+        _, source, _ = self.editor_for_commands("""
+vim.g.mapleader = " "
+dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
+""")
+        marker = self.directory / "first-run"
+
+        self.press_terminal(source, "space", "x", "r")
+        wait_for(lambda: "Attach Rex terminal:" in self.terminal_screen(source), True)
+        self.press_terminal(source, "1", "enter")
+        wait_for(lambda: "Runner command:" in self.terminal_screen(source), True)
+        self.type_terminal(source, f"touch {shlex.quote(str(marker))}")
+        self.press_terminal(source, "enter")
+
+        wait_for(marker.is_file, True)
+        self.assertEqual(self.focus(), source)
+
     def test_a_delayed_picker_keeps_a_runner_opened_after_the_picker(self):
         _, source, sibling = self.editor_for_commands("""
 vim.ui.select = function(items, _, choose)
