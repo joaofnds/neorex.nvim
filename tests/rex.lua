@@ -169,6 +169,23 @@ return function(suite)
       suite.equal({ "rex", "--autostart=false", "--timeout=750ms", "version" }, fake.calls[1].cmd)
     end)
 
+    s.test("returns an empty string when stdout is nil and honors custom wait_timeout_ms", function()
+      local rex = require("neorex.rex")
+      local fake = new_fake_system()
+      fake.add_response({ code = 0, signal = 0, stderr = "" })
+      local client = rex.new({
+        env = { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" },
+        system = fake.run,
+        wait_timeout_ms = 250,
+      })
+
+      local output, err = client:exec({ "version" })
+
+      suite.equal(nil, err)
+      suite.equal("", output)
+      suite.equal(250, fake.calls[1].timeout)
+    end)
+
     s.when("the process fails", function(w)
       w.test("classifies a spawn error as not_started", function()
         local fake = new_fake_system()
@@ -374,6 +391,19 @@ return function(suite)
         suite.equal({ kind = "invalid_response", message = "invalid Rex terminal process" }, err)
       end)
     end)
+
+    s.when("exec fails", function(w)
+      w.test("propagates the exec error unchanged", function()
+        local fake = new_fake_system()
+        fake.add_response({ code = 3, signal = 0, stdout = "", stderr = "block missing" })
+        local client = client_with(fake)
+
+        local process, err = client:terminal_process({ editor = editor, block = runner })
+
+        suite.equal(nil, process)
+        suite.equal({ kind = "not_found", message = "block missing", exit_code = 3 }, err)
+      end)
+    end)
   end)
 
   root.describe("list_blocks", function(s)
@@ -404,6 +434,19 @@ return function(suite)
 
         suite.equal(nil, blocks)
         suite.equal({ kind = "invalid_response", message = "invalid Rex block list" }, err)
+      end)
+    end)
+
+    s.when("exec fails", function(w)
+      w.test("propagates the exec error unchanged", function()
+        local fake = new_fake_system()
+        fake.add_response({ code = 4, signal = 0, stdout = "", stderr = "server stopped" })
+        local client = client_with(fake)
+
+        local blocks, err = client:list_blocks(editor)
+
+        suite.equal(nil, blocks)
+        suite.equal({ kind = "unavailable", message = "server stopped", exit_code = 4 }, err)
       end)
     end)
   end)
@@ -444,6 +487,19 @@ return function(suite)
 
         suite.equal(nil, id)
         suite.equal({ kind = "invalid_response", message = "invalid split result" }, err)
+      end)
+    end)
+
+    s.when("exec fails", function(w)
+      w.test("propagates the exec error unchanged", function()
+        local fake = new_fake_system()
+        fake.add_response({ code = 1, signal = 0, stdout = "", stderr = "split timed out" })
+        local client = client_with(fake)
+
+        local id, err = client:split({ editor = editor, side = "below", percent = 50, cwd = "/work/proj" })
+
+        suite.equal(nil, id)
+        suite.equal({ kind = "unconfirmed", message = "split timed out", exit_code = 1 }, err)
       end)
     end)
   end)
@@ -519,6 +575,20 @@ return function(suite)
         suite.equal(nil, split)
         suite.equal(nil, is_before)
         suite.equal({ kind = "invalid_response", message = "invalid Rex session layout" }, err)
+      end)
+    end)
+
+    s.when("exec fails", function(w)
+      w.test("propagates the exec error unchanged", function()
+        local fake = new_fake_system()
+        fake.add_response({ code = 4, signal = 0, stdout = "", stderr = "server stopped" })
+        local client = client_with(fake)
+
+        local split, is_before, err = client:session_border({ editor = editor, block = runner })
+
+        suite.equal(nil, split)
+        suite.equal(nil, is_before)
+        suite.equal({ kind = "unavailable", message = "server stopped", exit_code = 4 }, err)
       end)
     end)
   end)

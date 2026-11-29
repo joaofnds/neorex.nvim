@@ -95,6 +95,12 @@ local function no_cli()
   equal(0, vim.fn.filereadable(vim.env.NEOREX_CALLS))
 end
 
+local function try_cmd(command)
+  return pcall(function()
+    vim.cmd(command)
+  end)
+end
+
 local function recorded_calls(...)
   local calls = {}
   for _, args in ipairs({ ... }) do
@@ -282,6 +288,11 @@ dofile("tests/mappings.lua")
 local root = scope("neorex")
 
 root.describe("commands", function(s)
+  s.test("lists top-level branches for command completion", function()
+    equal({ "focus", "runner" }, vim.fn.getcompletion("Neorex ", "cmdline"))
+    no_cli()
+  end)
+
   s.test("lists directions and history for focus completion", function()
     equal({ "back", "down", "left", "right", "up" }, vim.fn.getcompletion("Neorex focus ", "cmdline"))
     no_cli()
@@ -296,6 +307,13 @@ root.describe("commands", function(s)
     no_cli()
   end)
 
+  s.test("returns no completions for unknown branches, zero-arg actions, or extra arguments", function()
+    equal({}, vim.fn.getcompletion("Neorex bogus ", "cmdline"))
+    equal({}, vim.fn.getcompletion("Neorex runner clear ", "cmdline"))
+    equal({}, vim.fn.getcompletion("Neorex runner open below ", "cmdline"))
+    no_cli()
+  end)
+
   s.test("registers :Neorex without a range", function()
     local command = vim.api.nvim_get_commands({}).Neorex
 
@@ -303,59 +321,103 @@ root.describe("commands", function(s)
     equal(nil, command.range)
   end)
 
-  s.test("rejects an unknown run mode without replaying the saved command", function()
-    attach_runner()
-    vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "pwd\r", "mx", false)
-    vim.fn.delete(vim.env.NEOREX_CALLS)
+  s.when("arguments or ranges are invalid", function(w)
+    for _, case in ipairs({
+      { name = "a missing branch", cmd = "Neorex", expected = "Neorex: expected focus|runner" },
+      { name = "an unknown branch", cmd = "Neorex bogus", expected = "Neorex: expected focus|runner" },
+      {
+        name = "an unknown focus action",
+        cmd = "Neorex focus bogus",
+        expected = "Neorex: expected back|down|left|right|up after focus",
+      },
+      {
+        name = "an unknown runner action",
+        cmd = "Neorex runner bogus",
+        expected = "Neorex: expected attach|clear|close|focus|forget|hide|interrupt|open|resize|run|send after runner",
+      },
+      {
+        name = "a missing open side",
+        cmd = "Neorex runner open",
+        expected = "Neorex: expected below|right as the only argument to runner open",
+      },
+      {
+        name = "an invalid open side",
+        cmd = "Neorex runner open left",
+        expected = "Neorex: expected below|right as the only argument to runner open",
+      },
+      {
+        name = "an extra argument on runner open",
+        cmd = "Neorex runner open below extra",
+        expected = "Neorex: expected below|right as the only argument to runner open",
+      },
+      {
+        name = "an unexpected argument on focus left",
+        cmd = "Neorex focus left extra",
+        expected = "Neorex: focus left takes no arguments",
+      },
+    }) do
+      w.test("rejects " .. case.name, function()
+        local ok, err = try_cmd(case.cmd)
 
-    local ok, err = pcall(function()
-      vim.cmd("Neorex runner run typo")
+        assert(not ok and vim.endswith(tostring(err), case.expected), err)
+        no_cli()
+      end)
+    end
+
+    w.test("rejects an unknown run mode without replaying the saved command", function()
+      attach_runner()
+      vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "pwd\r", "mx", false)
+      vim.fn.delete(vim.env.NEOREX_CALLS)
+
+      local ok, err = pcall(function()
+        vim.cmd("Neorex runner run typo")
+      end)
+
+      assert(not ok and vim.endswith(tostring(err), "Neorex: expected once as the only argument to runner run"), err)
+      no_cli()
     end)
 
-    assert(not ok and vim.endswith(tostring(err), "Neorex: expected once as the only argument to runner run"), err)
-    no_cli()
-  end)
+    w.test("rejects an unexpected target before closing the runner", function()
+      attach_runner()
 
-  s.test("rejects an unexpected target before closing the runner", function()
-    attach_runner()
+      local ok, err = pcall(function()
+        vim.cmd("Neorex runner close sibling")
+      end)
 
-    local ok, err = pcall(function()
-      vim.cmd("Neorex runner close sibling")
+      assert(not ok and vim.endswith(tostring(err), "Neorex: runner close takes no arguments"), err)
+      no_cli()
     end)
 
-    assert(not ok and vim.endswith(tostring(err), "Neorex: runner close takes no arguments"), err)
-    no_cli()
-  end)
+    w.test("rejects a typed Visual command range on runner send", function()
+      attach_runner()
+      vim.api.nvim_set_current_line("make test")
+      vim.cmd.normal({ args = { "0wve" }, bang = true })
 
-  s.test("rejects a typed Visual command range on runner send", function()
-    attach_runner()
-    vim.api.nvim_set_current_line("make test")
-    vim.cmd.normal({ args = { "0wve" }, bang = true })
+      vim.api.nvim_feedkeys(vim.keycode(":Neorex runner send<CR>"), "xt", false)
 
-    vim.api.nvim_feedkeys(vim.keycode(":Neorex runner send<CR>"), "xt", false)
+      assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
+      no_cli()
+    end)
 
-    assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
-    no_cli()
-  end)
+    w.test("rejects a numeric send range that matches the previous Visual selection", function()
+      attach_runner()
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "make test", "make lint" })
+      vim.cmd.normal({ args = { "gg0wvj\27" }, bang = true })
 
-  s.test("rejects a numeric send range that matches the previous Visual selection", function()
-    attach_runner()
-    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "make test", "make lint" })
-    vim.cmd.normal({ args = { "gg0wvj\27" }, bang = true })
+      vim.api.nvim_feedkeys(vim.keycode(":1,2Neorex runner send<CR>"), "xt", false)
 
-    vim.api.nvim_feedkeys(vim.keycode(":1,2Neorex runner send<CR>"), "xt", false)
+      assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
+      no_cli()
+    end)
 
-    assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
-    no_cli()
-  end)
+    w.test("rejects a line range on runner clear", function()
+      attach_runner()
 
-  s.test("rejects a line range on runner clear", function()
-    attach_runner()
+      vim.api.nvim_feedkeys(vim.keycode(":1Neorex runner clear<CR>"), "xt", false)
 
-    vim.api.nvim_feedkeys(vim.keycode(":1Neorex runner clear<CR>"), "xt", false)
-
-    assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
-    no_cli()
+      assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
+      no_cli()
+    end)
   end)
 end)
 
@@ -404,6 +466,12 @@ root.describe("navigation", function(s)
     no_cli()
   end)
 
+  s.test("reverses Rex focus history when no previous Neovim window exists", function()
+    vim.cmd("Neorex focus back")
+
+    recorded_calls({ "api", "call", "-s", editor, "focus_history.reverse" })
+  end)
+
   s.test("delegates the edge to the editor's Rex session", function()
     assert(neorex.navigate("down"))
 
@@ -418,22 +486,68 @@ root.describe("navigation", function(s)
     recorded_calls({ "focus", "-s", editor, "down" })
   end)
 
-  s.test("reports an unavailable editor move", function()
-    local result
-    vim.api.nvim_create_autocmd("CmdwinEnter", {
-      once = true,
-      callback = function()
-        result = { neorex.navigate("up") }
-      end,
-    })
+  s.when("navigation fails or is invalid", function(w)
+    w.test("rejects an invalid direction without contacting Rex", function()
+      equal({ nil, "expected left, down, up, or right" }, { neorex.navigate("sideways") })
+      no_cli()
+    end)
 
-    vim.api.nvim_feedkeys("q:\3", "nx", false)
+    w.test("reports a failed Rex focus command", function()
+      vim.env.NEOREX_REX_ERROR = "no pane in direction"
 
-    assert(result and result[1] == nil and result[2]:find("E11", 1, true))
-    no_cli()
+      equal({ nil, "no pane in direction" }, { neorex.navigate("left") })
+      recorded_calls({ "focus", "-s", editor, "left" })
+    end)
+
+    w.test("reports a failed Rex focus back command", function()
+      vim.env.NEOREX_REX_ERROR = "history empty"
+
+      local ok, err = try_cmd("Neorex focus back")
+
+      assert(not ok and vim.endswith(tostring(err), "Neorex: history empty"), err)
+      recorded_calls({ "api", "call", "-s", editor, "focus_history.reverse" })
+    end)
+
+    w.test("reports an unavailable editor move", function()
+      local result
+      vim.api.nvim_create_autocmd("CmdwinEnter", {
+        once = true,
+        callback = function()
+          result = { neorex.navigate("up") }
+        end,
+      })
+
+      vim.api.nvim_feedkeys("q:\3", "nx", false)
+
+      assert(result and result[1] == nil and result[2]:find("E11", 1, true))
+      no_cli()
+    end)
+
+    w.test("reports an unavailable editor move on focus back", function()
+      local ok, err
+      vim.api.nvim_create_autocmd("CmdwinEnter", {
+        once = true,
+        callback = function()
+          ok, err = try_cmd("Neorex focus back")
+        end,
+      })
+
+      vim.api.nvim_feedkeys("q:\3", "nx", false)
+
+      assert(not ok and tostring(err):find("E11", 1, true), err)
+      no_cli()
+    end)
   end)
 
   s.when("outside Rex", function(w)
+    w.test("stays local on focus back when no previous Neovim window exists", function()
+      vim.env.REX_BLOCK = nil
+
+      vim.cmd("Neorex focus back")
+
+      equal("", vim.v.errmsg)
+      no_cli()
+    end)
     for _, missing in ipairs({ { "REX_BLOCK" }, { "REX_SERVER" }, { "REX_BLOCK", "REX_SERVER" } }) do
       w.test("stays local without " .. table.concat(missing, " and "), function()
         for _, key in ipairs(missing) do
@@ -936,6 +1050,36 @@ root.describe("runner integration", function(s)
 
         equal("Neorex: expected UTF-8 text", vim.v.errmsg)
         no_cli()
+      end)
+
+      w.test("rejects a Normal-mode line containing a NUL byte before asking for a runner", function()
+        seed_runner_window()
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a\0b" })
+
+        vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
+        equal("Neorex: line contains a NUL byte", vim.v.errmsg)
+        no_cli()
+      end)
+
+      w.test("reports a paste failure after a delayed runner choice", function()
+        seed_runner_window()
+        local choose
+        set_picker(function(items, _, on_choice)
+          choose = function()
+            on_choice(items[1], 1)
+          end
+        end)
+        vim.api.nvim_set_current_line("pwd")
+        vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+        vim.env.NEOREX_PASTE_ERROR = "paste timed out"
+
+        assert(choose, "runner picker did not open")()
+
+        equal(
+          "Neorex: Rex did not confirm the paste: paste timed out\nCheck the runner before sending again.",
+          vim.v.errmsg
+        )
       end)
 
       w.test("reports a stale attachment without redirecting or retrying", function()

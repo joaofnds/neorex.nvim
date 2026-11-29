@@ -2106,6 +2106,23 @@ return function(suite)
       suite.equal(0, fake_rex.call_count("terminal_process"))
     end)
 
+    s.test("leaves a picker opened after a concurrent re-attach valid", function()
+      local controller, fake_rex, fake_ui = make_controller()
+      seed_single_terminal(fake_rex, runner_id)
+      assert(controller:attach())
+      fake_rex.on_next_call("close_block", function()
+        seed_single_terminal(fake_rex, third_id)
+        assert(controller:attach())
+        seed_two_terminals(fake_rex)
+        assert(controller:attach())
+      end)
+
+      assert(controller:close())
+      fake_ui.pickers[1].choose(1)
+
+      suite.equal(other_id, controller:target())
+    end)
+
     s.when("no runner is attached or outside Rex", function(w)
       w.test("requires an attached runner", function()
         local controller, fake_rex = make_controller()

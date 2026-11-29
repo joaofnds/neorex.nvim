@@ -152,6 +152,29 @@ return function(suite)
       }, parsed)
     end)
 
+    s.test("labels floating layers across all nine grid quadrants", function()
+      local layout = require("neorex.layout")
+      local cases = {
+        { id = other, bounds = { 0.0, 0.0, 0.2, 0.2 }, label = "float 1 (top left) · shell" },
+        { id = runner, bounds = { 0.4, 0.0, 0.2, 0.2 }, label = "float 2 (top) · shell" },
+        { id = floating_id, bounds = { 0.8, 0.0, 0.2, 0.2 }, label = "float 3 (top right) · shell" },
+        { id = minimized_id, bounds = { 0.0, 0.8, 0.2, 0.2 }, label = "float 4 (bottom left) · shell" },
+        { id = note_id, bounds = { 0.4, 0.8, 0.2, 0.2 }, label = "float 5 (bottom) · shell" },
+      }
+      local layers = { tiled_layer({ terminal_block(editor) }, { block_id = editor }) }
+      local expected = {}
+      for _, case in ipairs(cases) do
+        table.insert(layers, floating_layer({ terminal_block(case.id) }, { block_id = case.id }, case.bounds))
+        table.insert(expected, { id = case.id, title = "shell", label = case.label })
+      end
+
+      local parsed, err =
+        layout.parse_window_terminals({ raw_json = vim.json.encode({ layers = layers }), editor = editor })
+
+      suite.equal(nil, err)
+      suite.equal({ contains_editor = true, terminals = expected }, parsed)
+    end)
+
     s.test("labels splits inside a floating layer with corner bounds", function()
       local layout = require("neorex.layout")
       local raw = vim.json.encode({
@@ -537,6 +560,12 @@ return function(suite)
           }),
         },
         {
+          name = "rejects non-numeric floating bounds",
+          raw = vim.json.encode({
+            layers = { floating_layer({ terminal_block(runner) }, { block_id = runner }, { "0.1", 0.2, 0.4, 0.4 }) },
+          }),
+        },
+        {
           name = "rejects a visible terminal missing from layout paths",
           raw = vim.json.encode({
             layers = {
@@ -779,6 +808,47 @@ return function(suite)
       }, split)
     end)
 
+    s.test("finds a split nested inside the after subtree and matches uppercase block IDs", function()
+      local layout = require("neorex.layout")
+      local raw = session_json({
+        {
+          layout = {
+            split = {
+              direction = "horizontal",
+              ratio = 0.5,
+              before = { block_id = editor },
+              after = {
+                split = {
+                  direction = "vertical",
+                  ratio = 0.35,
+                  before = {
+                    split = {
+                      direction = "horizontal",
+                      ratio = 0.5,
+                      before = { block_id = floating_id },
+                      after = { block_id = other },
+                    },
+                  },
+                  after = { block_id = runner },
+                },
+              },
+            },
+          },
+        },
+      })
+
+      local split, is_before, err = layout.parse_border({ raw_json = raw, block = "block:" .. runner:sub(7):upper() })
+
+      suite.equal(nil, err)
+      suite.equal(false, is_before)
+      suite.equal({
+        direction = "vertical",
+        before_block_id = floating_id,
+        after_block_id = runner,
+        ratio = 0.35,
+      }, split)
+    end)
+
     s.test("skips a window with null layers and finds the split in a later window", function()
       local layout = require("neorex.layout")
       local raw = vim.json.encode({
@@ -884,6 +954,7 @@ return function(suite)
       local invalid_sessions = {
         { name = "rejects broken JSON", raw = "bad" },
         { name = "rejects missing windows", raw = "{}" },
+        { name = "rejects a non-table window", raw = '{"windows":[false]}' },
         { name = "rejects missing layers", raw = '{"windows":[{}]}' },
         { name = "rejects a non-table layer", raw = '{"windows":[{"layers":[false]}]}' },
         {
@@ -924,6 +995,66 @@ return function(suite)
                   direction = "horizontal",
                   ratio = 1,
                   before = { block_id = editor },
+                  after = { block_id = runner },
+                },
+              },
+            },
+          }),
+        },
+        {
+          name = "rejects a negative ratio",
+          raw = session_json({
+            {
+              layout = {
+                split = {
+                  direction = "horizontal",
+                  ratio = -0.25,
+                  before = { block_id = editor },
+                  after = { block_id = runner },
+                },
+              },
+            },
+          }),
+        },
+        {
+          name = "rejects a ratio greater than 1",
+          raw = session_json({
+            {
+              layout = {
+                split = {
+                  direction = "horizontal",
+                  ratio = 1.25,
+                  before = { block_id = editor },
+                  after = { block_id = runner },
+                },
+              },
+            },
+          }),
+        },
+        {
+          name = "rejects a non-numeric ratio",
+          raw = session_json({
+            {
+              layout = {
+                split = {
+                  direction = "horizontal",
+                  ratio = "0.5",
+                  before = { block_id = editor },
+                  after = { block_id = runner },
+                },
+              },
+            },
+          }),
+        },
+        {
+          name = "rejects a malformed nested split inside the sibling subtree",
+          raw = session_json({
+            {
+              layout = {
+                split = {
+                  direction = "horizontal",
+                  ratio = 0.5,
+                  before = { split = "bad" },
                   after = { block_id = runner },
                 },
               },
