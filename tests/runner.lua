@@ -1351,6 +1351,23 @@ return function(suite)
           suite.equal(0, fake_rex.call_count("split"))
           suite.equal(runner_id, controller:target())
         end)
+
+        w.test("clears the unconfirmed prompt after recovering by attaching on " .. case.kind, function()
+          local controller, fake_rex, fake_ui = make_controller()
+          fake_rex.fail("split", case)
+          controller:open("below")
+          fake_rex.clear_failure("split")
+          seed_single_terminal(fake_rex, runner_id)
+          assert(controller:attach())
+          fake_rex.seed_exited(runner_id)
+
+          local ok, err = controller:open("below")
+
+          suite.equal(true, ok)
+          suite.equal(nil, err)
+          suite.equal(0, #fake_ui.confirms)
+          suite.equal(created_id, controller:target())
+        end)
       end
     end)
   end)

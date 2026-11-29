@@ -40,6 +40,9 @@ if [ "$5" = "com.superlogical.terminal.process" ]; then
   fi
   printf '%s' "$NEOREX_PROCESS"
 fi
+if [ "$1" = "split" ] && [ -n "$NEOREX_SPLIT" ]; then
+  printf '%s' "$NEOREX_SPLIT"
+fi
 if [ "$1" = "send-key" ] && [ -n "$NEOREX_ENTER_ERROR" ]; then
   printf '%s\n' "$NEOREX_ENTER_ERROR" >&2
   exit 1

@@ -8,7 +8,7 @@ local floating_block = "block:01a10d99-0c06-7795-bf67-798ce4c36a36"
 local failures = {}
 local count = 0
 
-vim.ui_attach(vim.api.nvim_create_namespace("neorex-test-messages"), { ext_messages = true }, function() end)
+local message_ns = vim.api.nvim_create_namespace("neorex-test-messages")
 
 local function set_picker(select)
   vim.ui.select = select
@@ -51,12 +51,16 @@ local function check(name, run)
   vim.env.NEOREX_HANG = nil
   vim.env.NEOREX_VIEW = nil
   vim.env.NEOREX_BLOCKS = nil
+  vim.env.NEOREX_SPLIT = nil
   vim.env.NEOREX_MISSING_TERMINAL = nil
   vim.env.NEOREX_PROCESS = '{"last_exit":null}'
   vim.env.NEOREX_PASTE_ERROR = nil
   vim.env.NEOREX_ENTER_ERROR = nil
 
+  -- Removing ext_messages makes headless Neovim sleep 1s after echoed errors.
+  vim.ui_attach(message_ns, { ext_messages = true }, function() end)
   local ok, err = xpcall(run, debug.traceback)
+  vim.ui_detach(message_ns)
   set_picker(select)
   record_test(name, ok, err)
 end
@@ -233,7 +237,7 @@ local function seed_only_runner(id, extra)
   end)
 end
 
-local function host_key(key, process, creator)
+local function host_key(key, process, creator, ctx)
   local bindings, focus = {}, nil
   local host = {
     bind = function(chord, callback)
@@ -261,7 +265,7 @@ local function host_key(key, process, creator)
   }
   local config = assert(loadfile("examples/rex.lua"))
   setfenv(config, setmetatable({ rex = host }, { __index = _G }))()
-  local handled = bindings["ctrl+" .. key]({ block_id = editor })
+  local handled = bindings["ctrl+" .. key](ctx or { block_id = editor })
 
   return { handled, focus }
 end
@@ -298,6 +302,14 @@ root.describe("commands", function(s)
     no_cli()
   end)
 
+  s.test("completes all runner actions after Neorex runner", function()
+    equal(
+      { "attach", "clear", "close", "focus", "forget", "hide", "interrupt", "open", "resize", "run", "send" },
+      vim.fn.getcompletion("Neorex runner ", "cmdline")
+    )
+    no_cli()
+  end)
+
   s.test("narrows runner completion by action and position", function()
     equal({ "runner" }, vim.fn.getcompletion("Neorex r", "cmdline"))
     equal({ "open" }, vim.fn.getcompletion("Neorex runner o", "cmdline"))
@@ -307,12 +319,16 @@ root.describe("commands", function(s)
     no_cli()
   end)
 
-  s.test("returns no completions for unknown branches, zero-arg actions, or extra arguments", function()
-    equal({}, vim.fn.getcompletion("Neorex bogus ", "cmdline"))
-    equal({}, vim.fn.getcompletion("Neorex runner clear ", "cmdline"))
-    equal({}, vim.fn.getcompletion("Neorex runner open below ", "cmdline"))
-    no_cli()
-  end)
+  for _, case in ipairs({
+    { name = "an unknown branch", cmdline = "Neorex bogus " },
+    { name = "a zero-arg action", cmdline = "Neorex runner clear " },
+    { name = "an extra argument", cmdline = "Neorex runner open below " },
+  }) do
+    s.test("returns no completions for " .. case.name, function()
+      equal({}, vim.fn.getcompletion(case.cmdline, "cmdline"))
+      no_cli()
+    end)
+  end
 
   s.test("registers :Neorex without a range", function()
     local command = vim.api.nvim_get_commands({}).Neorex
@@ -369,9 +385,7 @@ root.describe("commands", function(s)
       vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "pwd\r", "mx", false)
       vim.fn.delete(vim.env.NEOREX_CALLS)
 
-      local ok, err = pcall(function()
-        vim.cmd("Neorex runner run typo")
-      end)
+      local ok, err = try_cmd("Neorex runner run typo")
 
       assert(not ok and vim.endswith(tostring(err), "Neorex: expected once as the only argument to runner run"), err)
       no_cli()
@@ -380,9 +394,7 @@ root.describe("commands", function(s)
     w.test("rejects an unexpected target before closing the runner", function()
       attach_runner()
 
-      local ok, err = pcall(function()
-        vim.cmd("Neorex runner close sibling")
-      end)
+      local ok, err = try_cmd("Neorex runner close sibling")
 
       assert(not ok and vim.endswith(tostring(err), "Neorex: runner close takes no arguments"), err)
       no_cli()
@@ -549,7 +561,9 @@ root.describe("navigation", function(s)
       no_cli()
     end)
     for _, missing in ipairs({ { "REX_BLOCK" }, { "REX_SERVER" }, { "REX_BLOCK", "REX_SERVER" } }) do
-      w.test("stays local without " .. table.concat(missing, " and "), function()
+      local label = table.concat(missing, " and ")
+
+      w.test("stays local on navigate without " .. label, function()
         for _, key in ipairs(missing) do
           vim.env[key] = nil
         end
@@ -560,7 +574,23 @@ root.describe("navigation", function(s)
 
         equal(right, vim.api.nvim_get_current_win())
         equal({ false }, { neorex.navigate("right") })
+        no_cli()
+      end)
+
+      w.test("rejects attach without " .. label, function()
+        for _, key in ipairs(missing) do
+          vim.env[key] = nil
+        end
+
         equal({ nil, "Neovim is outside Rex" }, { neorex.attach() })
+        no_cli()
+      end)
+
+      w.test("rejects send without " .. label, function()
+        for _, key in ipairs(missing) do
+          vim.env[key] = nil
+        end
+
         equal({ nil, "Neovim is outside Rex" }, { neorex.send({ block = runner, text = "ls" }) })
         no_cli()
       end)
@@ -577,7 +607,7 @@ root.describe("navigation", function(s)
   end)
 end)
 
-root.describe("host keybinding", function(s)
+unit_scope("neorex").describe("host keybinding", function(s)
   for _, case in ipairs({
     { key = "h", direction = "left" },
     { key = "j", direction = "down" },
@@ -632,6 +662,10 @@ root.describe("host keybinding", function(s)
 
   s.test("forwards a chord when Rex cannot identify the block", function()
     equal({ false }, host_key("h", nil, nil))
+  end)
+
+  s.test("forwards a chord when Rex provides no block ID", function()
+    equal({ false }, host_key("h", nil, nil, {}))
   end)
 
   s.test("moves Rex focus from a filesystem block", function()
@@ -817,9 +851,7 @@ root.describe("runner integration", function(s)
         seed_window({ layers = { single(terminal(editor)) } })
 
         equal({ nil, "no other Rex terminals in this window" }, { neorex.attach() })
-        local ok, err = pcall(function()
-          vim.cmd("Neorex runner attach")
-        end)
+        local ok, err = try_cmd("Neorex runner attach")
 
         assert(not ok and tostring(err):find(":Neorex runner open below", 1, true), err)
       end)
@@ -1062,6 +1094,17 @@ root.describe("runner integration", function(s)
         no_cli()
       end)
 
+      w.test("rejects a Visual selection containing a NUL byte before asking for a runner", function()
+        seed_runner_window()
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "first line", "a\0b" })
+        vim.cmd.normal({ args = { "ggVj" }, bang = true })
+
+        vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
+        equal("Neorex: selection contains a NUL byte", vim.v.errmsg)
+        no_cli()
+      end)
+
       w.test("reports a paste failure after a delayed runner choice", function()
         seed_runner_window()
         local choose
@@ -1178,6 +1221,18 @@ root.describe("runner integration", function(s)
         no_submission()
       end)
 
+      w.test("leaves the runner untouched and unsaved when submitting an empty run prompt", function()
+        attach_runner()
+        local run = vim.keycode("<Leader>xr")
+
+        vim.api.nvim_feedkeys(run .. "\r", "mx", false)
+
+        equal("", vim.v.errmsg)
+        no_cli()
+        vim.api.nvim_feedkeys(run .. "pwd\r", "mx", false)
+        pasted(runner, "pwd")
+      end)
+
       w.test("leaves the saved command unsent when submitting an empty one-off", function()
         attach_runner()
         local run = vim.keycode("<Leader>xr")
@@ -1196,13 +1251,33 @@ root.describe("runner integration", function(s)
   end)
 
   s.describe("open", function(o)
+    for _, side in ipairs({ "below", "right" }) do
+      o.test("opens and attaches a runner " .. side, function()
+        vim.env.NEOREX_SPLIT = vim.json.encode({ block_ids = { runner } })
+
+        vim.cmd("Neorex runner open " .. side)
+
+        recorded_calls({
+          "split",
+          "-b",
+          editor,
+          "--label=nvim-runner",
+          "--focus=false",
+          "--split=" .. side,
+          "--ratio=50",
+          "--cwd=" .. vim.fn.getcwd(),
+          "--json",
+        })
+        assert(neorex.send({ text = "pwd" }))
+        pasted(runner, "pwd")
+      end)
+    end
+
     o.when("opening fails", function(w)
       w.test("explains how to recover from an unconfirmed runner open", function()
         vim.env.NEOREX_REX_ERROR = "timed out waiting for rex"
 
-        local ok, err = pcall(function()
-          vim.cmd("Neorex runner open below")
-        end)
+        local ok, err = try_cmd("Neorex runner open below")
 
         assert(not ok and tostring(err):find("Rex did not confirm opening the runner", 1, true), err)
         assert(vim.endswith(tostring(err), "If the terminal appeared, use :Neorex runner attach."), err)
@@ -1263,9 +1338,78 @@ root.describe("runner integration", function(s)
     end)
   end)
 
+  s.describe("focus", function(f)
+    f.test("focuses the attached runner", function()
+      attach_runner()
+
+      vim.cmd("Neorex runner focus")
+
+      recorded_calls({ "focus", "-s", editor, runner })
+    end)
+  end)
+
+  s.describe("hide", function(h)
+    h.test("detaches the attached runner without closing it", function()
+      attach_runner()
+
+      vim.cmd("Neorex runner hide")
+
+      recorded_calls({ "api", "call", "-s", editor, "session.detach_block", vim.json.encode({ block_id = runner }) })
+    end)
+  end)
+
+  s.describe("interrupt", function(i)
+    i.test("sends Ctrl-C to the attached runner", function()
+      attach_runner()
+
+      vim.cmd("Neorex runner interrupt")
+
+      recorded_calls({ "send-key", "-s", editor, "-b", runner, "ctrl+c" })
+    end)
+  end)
+
   s.describe("resize", function(rz)
+    rz.test("resizes the attached runner split from the command prompt", function()
+      attach_runner()
+      seed_window({
+        windows = {
+          {
+            layers = {
+              {
+                layout = {
+                  split = {
+                    direction = "horizontal",
+                    ratio = 0.5,
+                    before = { block_id = editor },
+                    after = { block_id = runner },
+                  },
+                },
+              },
+            },
+          },
+        },
+      })
+
+      vim.api.nvim_feedkeys(vim.keycode("<Leader>xs") .. vim.keycode("<C-u>") .. "35\r", "mx", false)
+
+      equal("", vim.v.errmsg)
+      recorded_calls({ "api", "call", "-s", editor, "session.view" }, { "api", "call", "-s", editor, "session.view" }, {
+        "api",
+        "call",
+        "-s",
+        editor,
+        "session.resize_pane",
+        vim.json.encode({
+          direction = "horizontal",
+          before_block_id = editor,
+          after_block_id = runner,
+          ratio = 0.65,
+        }),
+      })
+    end)
+
     rz.when("Rex omits the split ratio", function(w)
-      w.test("rejects a resize when Rex omits the split ratio", function()
+      w.test("rejects the resize", function()
         attach_runner()
         seed_window({
           windows = {
@@ -1281,9 +1425,7 @@ root.describe("runner integration", function(s)
           },
         })
 
-        local ok, err = pcall(function()
-          vim.cmd("Neorex runner resize")
-        end)
+        local ok, err = try_cmd("Neorex runner resize")
 
         assert(not ok and vim.endswith(tostring(err), "Neorex: invalid Rex session layout"), err)
         recorded_calls({ "api", "call", "-s", editor, "session.view" })
@@ -1359,6 +1501,7 @@ root.describe("visual selection", function(s)
   selection("includes a line break at an exclusive boundary", "gg0vj0", "some αβ\n", "exclusive")
   selection("respects an exclusive endpoint", "gg0v2l", "so", "exclusive")
   selection("reads a single selected empty line", "gg0v", "\n", "exclusive", { "", "next" })
+  selection("reads a multi-line selection starting on an empty line", "gg0vj$", "\nnext", "inclusive", { "", "next" })
   selection(
     "reads through an empty final row with old selection",
     "gg0vj0",

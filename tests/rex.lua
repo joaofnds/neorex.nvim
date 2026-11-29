@@ -169,10 +169,21 @@ return function(suite)
       suite.equal({ "rex", "--autostart=false", "--timeout=750ms", "version" }, fake.calls[1].cmd)
     end)
 
-    s.test("returns an empty string when stdout is nil and honors custom wait_timeout_ms", function()
-      local rex = require("neorex.rex")
+    s.test("returns an empty string when stdout is nil", function()
       local fake = new_fake_system()
       fake.add_response({ code = 0, signal = 0, stderr = "" })
+      local client = client_with(fake)
+
+      local output, err = client:exec({ "version" })
+
+      suite.equal(nil, err)
+      suite.equal("", output)
+    end)
+
+    s.test("forwards custom wait_timeout_ms to process wait", function()
+      local rex = require("neorex.rex")
+      local fake = new_fake_system()
+      fake.add_response({ code = 0, signal = 0, stdout = "", stderr = "" })
       local client = rex.new({
         env = { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" },
         system = fake.run,
@@ -198,7 +209,7 @@ return function(suite)
         suite.equal({ kind = "not_started", message = "ENOENT: no such file" }, err)
       end)
 
-      w.test("classifies a nil wait result as unconfirmed", function()
+      w.test("classifies a nil wait result as unconfirmed without retrying", function()
         local fake = new_fake_system()
         fake.add_timeout()
         local client = client_with(fake)
@@ -207,6 +218,7 @@ return function(suite)
 
         suite.equal(nil, output)
         suite.equal({ kind = "unconfirmed", message = "timed out waiting for rex" }, err)
+        suite.equal(1, #fake.calls)
       end)
 
       w.test("classifies a missing exit code as unconfirmed", function()
@@ -220,7 +232,7 @@ return function(suite)
         suite.equal({ kind = "unconfirmed", message = "rex exited without a status code" }, err)
       end)
 
-      w.test("classifies exit code 124 as unconfirmed", function()
+      w.test("classifies exit code 124 as unconfirmed without retrying", function()
         local fake = new_fake_system()
         fake.add_response({ code = 124, signal = 0, stdout = "", stderr = "" })
         local client = client_with(fake)
@@ -229,6 +241,7 @@ return function(suite)
 
         suite.equal(nil, output)
         suite.equal({ kind = "unconfirmed", message = "timed out waiting for rex", exit_code = 124 }, err)
+        suite.equal(1, #fake.calls)
       end)
 
       w.test("classifies termination by signal as unconfirmed", function()
@@ -863,7 +876,7 @@ return function(suite)
       suite.equal(nil, err.exit_code)
     end)
 
-    s.test("times out an unresponsive process without retrying", function()
+    s.test("times out an unresponsive process", function()
       local rex = require("neorex.rex")
       vim.env.NEOREX_HANG = "1"
 
@@ -871,10 +884,6 @@ return function(suite)
 
       suite.equal(nil, output)
       suite.equal({ kind = "unconfirmed", message = "timed out waiting for rex", exit_code = 124 }, err)
-      suite.equal(
-        { "--autostart=false", "--timeout=750ms", "focus", "-s", editor, "left" },
-        vim.fn.readfile(vim.env.NEOREX_CALLS)
-      )
     end)
   end)
 end

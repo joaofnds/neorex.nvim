@@ -1,3 +1,5 @@
+local layout = require("neorex.layout")
+
 return function(suite)
   local editor = "block:01a10d99-0c06-7795-bf67-798ce4c36a30"
   local runner = "block:01a10d99-0c06-7795-bf67-798ce4c36a33"
@@ -36,8 +38,6 @@ return function(suite)
 
   root.describe("valid_block_id", function(s)
     s.test("accepts lowercase and uppercase UUID block IDs", function()
-      local layout = require("neorex.layout")
-
       suite.equal(true, layout.valid_block_id(editor))
       suite.equal(true, layout.valid_block_id("block:01A10D99-0C06-7795-BF67-798CE4C36A30"))
     end)
@@ -57,8 +57,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_ids) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           suite.equal(false, layout.valid_block_id(case.value))
         end)
       end
@@ -67,27 +65,19 @@ return function(suite)
 
   root.describe("same_block_id", function(s)
     s.test("matches identical block IDs case-insensitively", function()
-      local layout = require("neorex.layout")
-
       suite.equal(true, layout.same_block_id(editor, "block:" .. editor:sub(7):upper()))
     end)
 
     s.test("rejects distinct block IDs", function()
-      local layout = require("neorex.layout")
-
       suite.equal(false, layout.same_block_id(editor, runner))
     end)
 
     s.when("either argument is nil", function(w)
       w.test("returns false when the first argument is nil", function()
-        local layout = require("neorex.layout")
-
         suite.equal(false, layout.same_block_id(nil, editor))
       end)
 
       w.test("returns false when the second argument is nil", function()
-        local layout = require("neorex.layout")
-
         suite.equal(false, layout.same_block_id(editor, nil))
       end)
     end)
@@ -95,7 +85,6 @@ return function(suite)
 
   root.describe("parse_window_terminals", function(s)
     s.test("parses nested tiled splits and excludes editor, non-terminals, and minimized layers", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(editor), terminal_block(other), terminal_block(runner) }, {
@@ -129,7 +118,6 @@ return function(suite)
     end)
 
     s.test("labels a single tiled terminal and floating quadrants including center", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(runner) }, { block_id = runner }),
@@ -152,31 +140,38 @@ return function(suite)
       }, parsed)
     end)
 
-    s.test("labels floating layers across all nine grid quadrants", function()
-      local layout = require("neorex.layout")
-      local cases = {
-        { id = other, bounds = { 0.0, 0.0, 0.2, 0.2 }, label = "float 1 (top left) · shell" },
-        { id = runner, bounds = { 0.4, 0.0, 0.2, 0.2 }, label = "float 2 (top) · shell" },
-        { id = floating_id, bounds = { 0.8, 0.0, 0.2, 0.2 }, label = "float 3 (top right) · shell" },
-        { id = minimized_id, bounds = { 0.0, 0.8, 0.2, 0.2 }, label = "float 4 (bottom left) · shell" },
-        { id = note_id, bounds = { 0.4, 0.8, 0.2, 0.2 }, label = "float 5 (bottom) · shell" },
-      }
-      local layers = { tiled_layer({ terminal_block(editor) }, { block_id = editor }) }
-      local expected = {}
-      for _, case in ipairs(cases) do
-        table.insert(layers, floating_layer({ terminal_block(case.id) }, { block_id = case.id }, case.bounds))
-        table.insert(expected, { id = case.id, title = "shell", label = case.label })
-      end
+    for _, case in ipairs({
+      { name = "top left", bounds = { 0.0, 0.0, 0.2, 0.2 } },
+      { name = "top", bounds = { 0.4, 0.0, 0.2, 0.2 } },
+      { name = "top right", bounds = { 0.8, 0.0, 0.2, 0.2 } },
+      { name = "left", bounds = { 0.0, 0.4, 0.2, 0.2 } },
+      { name = "center", bounds = { 0.4, 0.4, 0.2, 0.2 } },
+      { name = "right", bounds = { 0.8, 0.4, 0.2, 0.2 } },
+      { name = "bottom left", bounds = { 0.0, 0.8, 0.2, 0.2 } },
+      { name = "bottom", bounds = { 0.4, 0.8, 0.2, 0.2 } },
+      { name = "bottom right", bounds = { 0.8, 0.8, 0.2, 0.2 } },
+    }) do
+      s.test("labels a floating layer in the " .. case.name .. " quadrant", function()
+        local raw = vim.json.encode({
+          layers = {
+            tiled_layer({ terminal_block(editor) }, { block_id = editor }),
+            floating_layer({ terminal_block(other) }, { block_id = other }, case.bounds),
+          },
+        })
 
-      local parsed, err =
-        layout.parse_window_terminals({ raw_json = vim.json.encode({ layers = layers }), editor = editor })
+        local parsed, err = layout.parse_window_terminals({ raw_json = raw, editor = editor })
 
-      suite.equal(nil, err)
-      suite.equal({ contains_editor = true, terminals = expected }, parsed)
-    end)
+        suite.equal(nil, err)
+        suite.equal({
+          contains_editor = true,
+          terminals = {
+            { id = other, title = "shell", label = "float 1 (" .. case.name .. ") · shell" },
+          },
+        }, parsed)
+      end)
+    end
 
     s.test("labels splits inside a floating layer with corner bounds", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(editor) }, { block_id = editor }),
@@ -203,7 +198,6 @@ return function(suite)
     end)
 
     s.test("defaults missing or null labels to terminal and escapes control characters", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({
@@ -251,7 +245,6 @@ return function(suite)
     end)
 
     s.test("skips block entries whose block_id is null", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({
@@ -276,7 +269,6 @@ return function(suite)
     end)
 
     s.test("matches an uppercase editor ID against lowercase block IDs", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(editor), terminal_block(runner) }, {
@@ -297,7 +289,6 @@ return function(suite)
     end)
 
     s.test("treats an unknown split direction as horizontal", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(editor), terminal_block(other) }, {
@@ -318,8 +309,6 @@ return function(suite)
     end)
 
     s.test("accepts null layers as an empty window", function()
-      local layout = require("neorex.layout")
-
       local parsed, err = layout.parse_window_terminals({ raw_json = '{"layers":null}', editor = editor })
 
       suite.equal(nil, err)
@@ -327,7 +316,6 @@ return function(suite)
     end)
 
     s.test("accepts null blocks and null layout on an empty layer", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer(vim.NIL, vim.NIL),
@@ -348,7 +336,6 @@ return function(suite)
     end)
 
     s.test("marks contains_editor false when the editor is absent", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         layers = {
           tiled_layer({ terminal_block(other) }, { block_id = other }),
@@ -391,8 +378,6 @@ return function(suite)
 
     s.when("no block is zoomed", function(w)
       w.test("includes all non-minimized tiled and floating terminals", function()
-        local layout = require("neorex.layout")
-
         local parsed, err = layout.parse_window_terminals({
           raw_json = zoomed_window_json(vim.NIL, vim.NIL),
           editor = editor,
@@ -412,8 +397,6 @@ return function(suite)
 
     s.when("a tiled block is zoomed and focused", function(w)
       w.test("includes only that tiled block and keeps floating terminals visible", function()
-        local layout = require("neorex.layout")
-
         local parsed, err = layout.parse_window_terminals({
           raw_json = zoomed_window_json(runner, runner),
           editor = editor,
@@ -432,8 +415,6 @@ return function(suite)
 
     s.when("a tiled block is zoomed but unfocused", function(w)
       w.test("includes only that tiled block and keeps floating terminals visible", function()
-        local layout = require("neorex.layout")
-
         local parsed, err = layout.parse_window_terminals({
           raw_json = zoomed_window_json(vim.NIL, runner),
           editor = editor,
@@ -452,8 +433,6 @@ return function(suite)
 
     s.when("a floating block is zoomed", function(w)
       w.test("includes only that floating block when no tiled zoom is set", function()
-        local layout = require("neorex.layout")
-
         local parsed, err = layout.parse_window_terminals({
           raw_json = zoomed_window_json(floating_id, vim.NIL),
           editor = editor,
@@ -469,8 +448,6 @@ return function(suite)
       end)
 
       w.test("includes only that floating block even when a tiled zoom is also set", function()
-        local layout = require("neorex.layout")
-
         local parsed, err = layout.parse_window_terminals({
           raw_json = zoomed_window_json(floating_id, runner),
           editor = editor,
@@ -590,8 +567,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_windows) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           local parsed, err = layout.parse_window_terminals({ raw_json = case.raw, editor = editor })
 
           suite.equal(nil, parsed)
@@ -603,8 +578,6 @@ return function(suite)
 
   root.describe("parse_terminal_process", function(s)
     s.test("parses a running terminal without foreground cwd", function()
-      local layout = require("neorex.layout")
-
       local process, err = layout.parse_terminal_process('{"last_exit":null}')
 
       suite.equal(nil, err)
@@ -612,7 +585,6 @@ return function(suite)
     end)
 
     s.test("parses a running terminal with foreground cwd and escapes control characters", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({ last_exit = vim.NIL, foreground = { cwd = "/work/\nproj" } })
 
       local process, err = layout.parse_terminal_process(raw)
@@ -622,8 +594,6 @@ return function(suite)
     end)
 
     s.test("omits an empty foreground cwd on a running terminal", function()
-      local layout = require("neorex.layout")
-
       local process, err = layout.parse_terminal_process('{"last_exit":null,"foreground":{"cwd":""}}')
 
       suite.equal(nil, err)
@@ -632,7 +602,6 @@ return function(suite)
 
     for _, exit_code in ipairs({ 0, 130 }) do
       s.test("parses an exited terminal with exit code " .. exit_code, function()
-        local layout = require("neorex.layout")
         local raw = vim.json.encode({ last_exit = { exit_code = exit_code } })
 
         local process, err = layout.parse_terminal_process(raw)
@@ -655,8 +624,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_processes) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           local process, err = layout.parse_terminal_process(case.raw)
 
           suite.equal(nil, process)
@@ -668,7 +635,6 @@ return function(suite)
 
   root.describe("parse_block_list", function(s)
     s.test("returns a set of valid block IDs", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({ blocks = { { block_id = editor }, { block_id = runner } } })
 
       local blocks, err = layout.parse_block_list(raw)
@@ -678,8 +644,6 @@ return function(suite)
     end)
 
     s.test("returns an empty set for an empty block list", function()
-      local layout = require("neorex.layout")
-
       local blocks, err = layout.parse_block_list('{"blocks":[]}')
 
       suite.equal(nil, err)
@@ -698,8 +662,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_lists) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           local blocks, err = layout.parse_block_list(case.raw)
 
           suite.equal(nil, blocks)
@@ -711,7 +673,6 @@ return function(suite)
 
   root.describe("parse_split_result", function(s)
     s.test("returns the first created block ID", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({ block_ids = { runner, other } })
 
       local id, err = layout.parse_split_result(raw)
@@ -731,8 +692,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_results) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           local id, err = layout.parse_split_result(case.raw)
 
           suite.equal(nil, id)
@@ -748,7 +707,6 @@ return function(suite)
     end
 
     s.test("returns split details when the block is on the after side", function()
-      local layout = require("neorex.layout")
       local raw = session_json({
         {
           layout = {
@@ -775,7 +733,6 @@ return function(suite)
     end)
 
     s.test("returns split details using the sibling subtree's first block when the block is before", function()
-      local layout = require("neorex.layout")
       local raw = session_json({
         {
           layout = {
@@ -808,8 +765,40 @@ return function(suite)
       }, split)
     end)
 
-    s.test("finds a split nested inside the after subtree and matches uppercase block IDs", function()
-      local layout = require("neorex.layout")
+    s.test("finds a split nested inside the before subtree", function()
+      local raw = session_json({
+        {
+          layout = {
+            split = {
+              direction = "horizontal",
+              ratio = 0.5,
+              before = {
+                split = {
+                  direction = "vertical",
+                  ratio = 0.35,
+                  before = { block_id = editor },
+                  after = { block_id = runner },
+                },
+              },
+              after = { block_id = other },
+            },
+          },
+        },
+      })
+
+      local split, is_before, err = layout.parse_border({ raw_json = raw, block = runner })
+
+      suite.equal(nil, err)
+      suite.equal(false, is_before)
+      suite.equal({
+        direction = "vertical",
+        before_block_id = editor,
+        after_block_id = runner,
+        ratio = 0.35,
+      }, split)
+    end)
+
+    s.test("finds a split nested inside the after subtree", function()
       local raw = session_json({
         {
           layout = {
@@ -837,7 +826,7 @@ return function(suite)
         },
       })
 
-      local split, is_before, err = layout.parse_border({ raw_json = raw, block = "block:" .. runner:sub(7):upper() })
+      local split, is_before, err = layout.parse_border({ raw_json = raw, block = runner })
 
       suite.equal(nil, err)
       suite.equal(false, is_before)
@@ -849,8 +838,33 @@ return function(suite)
       }, split)
     end)
 
+    s.test("matches uppercase block IDs when locating a split", function()
+      local raw = session_json({
+        {
+          layout = {
+            split = {
+              direction = "horizontal",
+              ratio = 0.5,
+              before = { block_id = editor },
+              after = { block_id = runner },
+            },
+          },
+        },
+      })
+
+      local split, is_before, err = layout.parse_border({ raw_json = raw, block = "block:" .. runner:sub(7):upper() })
+
+      suite.equal(nil, err)
+      suite.equal(false, is_before)
+      suite.equal({
+        direction = "horizontal",
+        before_block_id = editor,
+        after_block_id = runner,
+        ratio = 0.5,
+      }, split)
+    end)
+
     s.test("skips a window with null layers and finds the split in a later window", function()
-      local layout = require("neorex.layout")
       local raw = vim.json.encode({
         windows = {
           { layers = vim.NIL },
@@ -885,7 +899,6 @@ return function(suite)
 
     s.when("the block is not in a visible split", function(w)
       w.test("reports not_found for a single-pane layout", function()
-        local layout = require("neorex.layout")
         local raw = session_json({ { layout = { block_id = runner } } })
 
         local split, is_before, err = layout.parse_border({ raw_json = raw, block = runner })
@@ -896,7 +909,6 @@ return function(suite)
       end)
 
       w.test("skips minimized layers and null layouts", function()
-        local layout = require("neorex.layout")
         local raw = session_json({
           { layout = vim.NIL },
           {
@@ -920,7 +932,6 @@ return function(suite)
       end)
 
       w.test("does not match a nested split node when block is nil", function()
-        local layout = require("neorex.layout")
         local raw = session_json({
           {
             layout = {
@@ -1111,8 +1122,6 @@ return function(suite)
 
       for _, case in ipairs(invalid_sessions) do
         w.test(case.name, function()
-          local layout = require("neorex.layout")
-
           local split, is_before, err = layout.parse_border({ raw_json = case.raw, block = case.block or runner })
 
           suite.equal(nil, split)
@@ -1125,7 +1134,6 @@ return function(suite)
 
   root.describe("disambiguate_labels", function(s)
     s.test("appends cwd only for duplicate titles with a non-empty cwd and does not mutate inputs", function()
-      local layout = require("neorex.layout")
       local input = {
         { id = other, title = "shell", label = "right / top · shell", cwd = "/work/a" },
         { id = runner, title = "shell", label = "right / bottom · shell" },
