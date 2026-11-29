@@ -11,6 +11,8 @@ end
 
 local function check(name, run)
   package.loaded.neorex = nil
+  package.loaded["neorex.commands"] = nil
+  package.loaded["neorex.runner"] = nil
   neorex = require("neorex")
   local select = vim.ui.select
   vim.cmd("silent! only!")
@@ -18,6 +20,7 @@ local function check(name, run)
   vim.o.selection = "inclusive"
   vim.o.selectmode = ""
   vim.o.virtualedit = ""
+  vim.v.errmsg = ""
   vim.env.REX_BLOCK = editor
   vim.env.REX_SERVER = "unix:/unused-neorex-test"
   vim.env.REX_BIN_DIR = vim.fs.joinpath(vim.fn.getcwd(), "tests", "bin")
@@ -46,6 +49,19 @@ end
 local function no_cli()
   equal(0, vim.fn.filereadable(vim.env.NEOREX_CALLS))
 end
+
+check("focus completion lists directions and history", function()
+  equal({ "back", "down", "left", "right", "up" }, vim.fn.getcompletion("Neorex focus ", "cmdline"))
+  no_cli()
+end)
+
+check("runner completion narrows by action and position", function()
+  equal({ "runner" }, vim.fn.getcompletion("Neorex r", "cmdline"))
+  equal({ "open" }, vim.fn.getcompletion("Neorex runner o", "cmdline"))
+  equal({ "below", "right" }, vim.fn.getcompletion("Neorex runner open ", "cmdline"))
+  equal({ "runner\tforget" }, vim.fn.getcompletion("Neorex runner\tfor", "cmdline"))
+  no_cli()
+end)
 
 local function recorded_calls(...)
   local calls = {}
@@ -105,14 +121,21 @@ for key, split in pairs({
   end)
 end
 
-check("documented attach callback returns the error outside Rex", function()
+check("documented attach mapping reports the error outside Rex", function()
   vim.env.REX_BLOCK = nil
-  local attach = vim.fn.maparg("<Leader>ra", "n", false, true).callback
 
-  local ok, err = attach()
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xa"), "mx", false)
+  equal("Neorex: Neovim is outside Rex", vim.v.errmsg)
+  no_cli()
+end)
 
-  equal(nil, ok)
-  equal("Neovim is outside Rex", err)
+check("returns to the previous Neovim window without contacting Rex", function()
+  local previous = vim.api.nvim_get_current_win()
+  vim.cmd("rightbelow vsplit")
+
+  vim.api.nvim_feedkeys(vim.keycode("<C-\\>"), "mx", false)
+
+  equal(previous, vim.api.nvim_get_current_win())
   no_cli()
 end)
 
@@ -305,6 +328,35 @@ local function attach_runner()
   vim.fn.delete(vim.env.NEOREX_CALLS)
 end
 
+check("rejects an unexpected target before closing the runner", function()
+  attach_runner()
+
+  local ok, err = pcall(function()
+    vim.cmd("Neorex runner close sibling")
+  end)
+
+  assert(not ok and vim.endswith(tostring(err), "Neorex: runner close takes no arguments"), err)
+  no_cli()
+end)
+
+check("rejects a resize when Rex omits the split ratio", function()
+  attach_runner()
+  vim.env.NEOREX_VIEW = vim.json.encode({
+    layers = {
+      {
+        layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } } },
+      },
+    },
+  })
+
+  local ok, err = pcall(function()
+    vim.cmd("Neorex runner resize")
+  end)
+
+  assert(not ok and vim.endswith(tostring(err), "Neorex: invalid Rex window layout"), err)
+  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+end)
+
 check("requires attachment for implicit sends", function()
   equal({ nil, "attach a Rex terminal first" }, { neorex.send({ text = "ls" }) })
   no_cli()
@@ -462,27 +514,51 @@ check("honors explicit targets without replacing the attachment", function()
   pasted(runner, "ls")
 end)
 
-check("sends pwd with the documented Normal-mode runner mapping", function()
+check("sends the current line with the documented Normal-mode runner mapping", function()
   attach_runner()
-  vim.api.nvim_feedkeys(vim.keycode("<Leader>rr"), "mx", false)
+  vim.api.nvim_set_current_line("pwd")
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
   recorded_calls(inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
 end)
 
+check("the documented run mapping remembers a command until forgotten", function()
+  attach_runner()
+  local run = vim.keycode("<Leader>xr")
+
+  vim.api.nvim_feedkeys(run .. "pwd\r", "mx", false)
+  pasted(runner, "pwd")
+
+  vim.fn.delete(vim.env.NEOREX_PAYLOAD)
+  vim.api.nvim_feedkeys(run .. "\27", "mx", false)
+  pasted(runner, "pwd")
+
+  vim.cmd("Neorex runner forget")
+  vim.api.nvim_feedkeys(run .. "ls\r", "mx", false)
+  pasted(runner, "ls")
+end)
+
 check("submits Visual text with the documented selection mapping", function()
   attach_runner()
-  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "make test" })
-  vim.cmd.normal({ args = { "ggV" }, bang = true })
-  vim.api.nvim_feedkeys(vim.keycode("<Leader>rs"), "mx", false)
+  vim.api.nvim_set_current_line("make test")
+  vim.cmd.normal({ args = { "0wve" }, bang = true })
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
   recorded_calls(inspect_process(runner), paste, enter(runner))
-  pasted(runner, "make test")
+  pasted(runner, "test")
   vim.cmd.normal({ args = { "\27" }, bang = true })
 end)
 
 check("reports a stale attachment without redirecting or retrying", function()
   attach_runner()
   vim.env.NEOREX_REX_ERROR = "block no longer exists"
-  equal({ nil, "block no longer exists" }, { neorex.send({ text = "ls" }) })
+  equal(
+    { nil, "block no longer exists\nChoose another runner with :Neorex runner attach or open." },
+    { neorex.send({ text = "ls" }) }
+  )
   recorded_calls(inspect_process(runner))
 end)
 

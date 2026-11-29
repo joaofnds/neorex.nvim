@@ -12,55 +12,61 @@ Add this to your `init.lua` to install with Neovim's package manager.
 vim.pack.add({ "https://github.com/joaofnds/neorex.nvim" })
 ```
 
-For lazy.nvim, add this spec.
+Use `:Neorex` directly or bind its commands with `vim.keymap.set`, using the keys below as a guide.
+
+For lazy.nvim, bind the commands you use.
 
 ```lua
-{ "joaofnds/neorex.nvim", lazy = true }
+return {
+  "joaofnds/neorex.nvim",
+  cmd = "Neorex",
+  keys = {
+    { "<C-h>", "<cmd>Neorex focus left<cr>" },
+    { "<C-j>", "<cmd>Neorex focus down<cr>" },
+    { "<C-k>", "<cmd>Neorex focus up<cr>" },
+    { "<C-l>", "<cmd>Neorex focus right<cr>" },
+    { "<C-\\>", "<cmd>Neorex focus back<cr>" },
+
+    { "<leader>xa", "<cmd>Neorex runner attach<cr>", desc = "Pick Rex runner" },
+    { "<leader>x-", "<cmd>Neorex runner open below<cr>", desc = "Open runner below" },
+    { "<leader>x=", "<cmd>Neorex runner open right<cr>", desc = "Open runner right" },
+    { "<leader>xr", "<cmd>Neorex runner run<cr>", desc = "Run command in Rex" },
+    { "<leader>xl", "<cmd>Neorex runner send<cr>", mode = { "n", "x" }, desc = "Send to Rex" },
+  },
+}
 ```
 
-The mappings below load Neorex on first use.
+## Navigation
 
-## Vim-style navigation
+Ctrl-H/J/K/L need mappings in Neovim and Rex. Add [the Rex bindings](examples/rex.lua) to the server’s `init.lua`, replacing any bindings for those keys, then run `rex config reload`. Rex forwards the keys when Neovim is the foreground process. From a shell, Rex moves focus itself.
 
-On macOS, Option-Command-Arrows switch Rex panes even when Neovim has another window in that direction. For Ctrl-H/J/K/L to move through both, add the bindings below on each side. [Rex pane shortcuts](https://www.superlogical.com/rex/docs/reference/mac-actions#pane)
+On macOS, the default Option-Command-Arrows switch Rex panes directly. An alias like `alias v=nvim` works with the Rex bindings. If you renamed the executable itself, add its basename to `editor_names`. Over SSH, the local Rex server sees the SSH client. [Rex shortcut resolution](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts)
 
-**Rex.** Add the code from [examples/rex.lua](examples/rex.lua) to the server’s `init.lua`, replacing any existing bindings for those keys. Run `rex config reload`. The bindings forward the keys to Neovim when it owns the terminal and move Rex focus directly from a shell.
+| Command | Behavior |
+| --- | --- |
+| `:Neorex focus {left\|down\|up\|right}` | Focus the next Neovim split or Rex pane in that direction. |
+| `:Neorex focus back` | Focus the previous Neovim window or Rex pane. |
 
-**Neovim.** Add these Normal-mode mappings to your `init.lua`.
+Outside Rex, movement stays inside Neovim. For macros that cross into Rex, wait for focus to change before sending the next key.
 
-```lua
-for key, direction in pairs({ h = "left", j = "down", k = "up", l = "right" }) do
-  vim.keymap.set("n", "<C-" .. key .. ">", function()
-    return require("neorex").navigate(direction)
-  end, { desc = "Move " .. direction })
-end
-```
+## Runner
 
-For macros that cross a pane boundary, wait for Rex focus to change before sending the next key.
+Use `:Neorex runner attach` to pick a terminal by position and label, or `:Neorex runner open below` to start one. Tab completes actions after `:Neorex runner`.
 
-Outside Rex, movement stops at the editor edge. If a chord skips an editor window, check the Rex client’s shortcuts first. An alias like `alias v=nvim` needs no configuration. If you renamed the executable itself, add its basename to `editor_names` in the Rex bindings. Over SSH, the local Rex server sees the SSH client. [Rex shortcut resolution](https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts)
+| Command | Behavior |
+| --- | --- |
+| `:Neorex runner attach` | Choose an existing terminal with `vim.ui.select`. Canceling keeps the current runner. |
+| `:Neorex runner open {below\|right}` | Open a terminal beside Neovim or place the current runner there. |
+| `:Neorex runner run` | Prompt for a command on first use, then repeat it. |
+| `:Neorex runner forget` | Clear the remembered command. |
+| `:Neorex runner send` | Send the current line or, from a Visual mapping, the exact selection. |
+| `:Neorex runner focus` | Focus the runner pane. |
+| `:Neorex runner hide` | Take the runner out of the layout and keep it running. Use `open` to show it again. |
+| `:Neorex runner close` | Close the runner terminal. |
+| `:Neorex runner resize` | Set the runner’s share of its current split to a percentage. |
+| `:Neorex runner interrupt` | Send Ctrl-C to the runner. |
 
-## Sending commands
-
-Press `<leader>ra` to choose a runner with `vim.ui.select`. The picker skips minimized panes and lists terminals in the current Rex window by position and label, such as `right / bottom · shell`.
-
-```lua
-vim.keymap.set("n", "<leader>ra", function()
-  return require("neorex").attach()
-end, { desc = "Attach Rex runner" })
-
-vim.keymap.set("n", "<leader>rr", function()
-  return require("neorex").send({ text = "pwd" })
-end, { desc = "Run pwd in Rex" })
-
-vim.keymap.set("x", "<leader>rs", function()
-  return require("neorex").send_selection()
-end, { desc = "Run selection in Rex" })
-```
-
-Start with an empty prompt. Neorex pastes at the terminal cursor and presses Enter, so any text already at the prompt goes with it. Use one sender per runner to keep simultaneous commands from mixing.
-
-Each Neovim instance remembers its runner. Canceling the picker or choosing an unavailable terminal keeps the previous runner. If the runner closes or its program exits, use `<leader>ra` to pick another.
+`run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. If it closes, use `open` to start another or `attach` to pick an existing one before sending again.
 
 ## Lua API
 

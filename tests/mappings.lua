@@ -1,7 +1,7 @@
--- Exercise the mappings users actually copy from the README.
+-- Register the README's exact mappings in tests without a plugin manager.
 local readme = table.concat(vim.fn.readfile(vim.env.NEOREX_CHECKOUT .. "/README.md"), "\n")
-for example in readme:gmatch("```lua\n(.-)\n```") do
-  if example:find("vim.keymap.set", 1, true) then
-    assert(loadstring(example, "@README.md"))()
-  end
+local example = assert(readme:match('```lua\n(return {\n  "joaofnds/neorex.nvim",.-)\n```'))
+local spec = assert(loadstring(example, "@README.md"))()
+for _, key in ipairs(spec.keys) do
+  vim.keymap.set(key.mode or "n", key[1], key[2], { desc = key.desc })
 end

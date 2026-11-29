@@ -2,9 +2,18 @@
 assert(vim.v.vim_did_enter == 1, "profile ran before VimEnter completed")
 assert(vim.v.errmsg == "", vim.v.errmsg)
 assert(vim.o.loadplugins and #vim.api.nvim_get_runtime_file("lua/neorex.lua", false) == 1)
-assert(package.loaded.neorex == nil, "unused module was loaded during startup")
+assert(vim.fn.exists(":Neorex") == 2, "the command was not available after startup")
+
+local function modules_unloaded()
+  for name in pairs(package.loaded) do
+    assert(name ~= "neorex" and not vim.startswith(name, "neorex."), "loaded " .. name .. " before first use")
+  end
+end
+
+modules_unloaded()
 for _, script in ipairs(vim.fn.getscriptinfo()) do
-  assert(not vim.fs.relpath(vim.fn.getcwd(), script.name), "startup sourced " .. script.name)
+  local path = vim.fs.relpath(vim.fn.getcwd(), script.name)
+  assert(not path or path == "plugin/neorex.lua", "startup sourced " .. script.name)
 end
 
 vim.cmd("leftabove vsplit")
@@ -19,7 +28,7 @@ vim.api.nvim_create_autocmd("WinEnter", {
 })
 
 dofile("tests/mappings.lua")
-assert(package.loaded.neorex == nil, "installing the mappings loaded the module")
+modules_unloaded()
 
 local function press(key)
   vim.api.nvim_feedkeys(key, "mx", false)
@@ -46,7 +55,7 @@ assert(vim.v.errmsg == "", vim.v.errmsg)
 assert(vim.fn.filereadable(vim.env.NEOREX_CALLS) == 0, "local movement contacted Rex")
 table.sort(samples)
 assert(samples[5] < 1000, ("warm mapped move took %.1f ms/key"):format(samples[5] / 1000))
-local report = ("Module unloaded at startup. First mapped move %.1f us. Warm median %.1f us/key (9 x 1000 moves)."):format(
+local report = ("Command registered at startup without loading its modules. First mapped move %.1f us. Warm median %.1f us/key (9 x 1000 moves)."):format(
   first_us,
   samples[5]
 )

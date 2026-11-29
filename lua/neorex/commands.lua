@@ -1,0 +1,164 @@
+local neorex = require("neorex")
+local rex = require("neorex.rex")
+local runner = require("neorex.runner")
+
+local M = {}
+local remembered_command
+
+local function focus_back()
+  local previous = vim.fn.winnr("#")
+  if previous > 0 and previous ~= vim.fn.winnr() then
+    local moved, err = pcall(vim.cmd.wincmd, "p")
+    if not moved then
+      return nil, tostring(err)
+    end
+    return true
+  end
+  if not rex.inside() then
+    return false
+  end
+  return rex.call("focus_history.reverse")
+end
+
+local function run()
+  local block, err = runner.target()
+  if not block then
+    return nil, err
+  end
+  if not remembered_command then
+    local input = vim.fn.input("Runner command: ")
+    if input == "" then
+      return true
+    end
+    remembered_command = input
+  end
+  return neorex.send({ block = block, text = remembered_command })
+end
+
+local function forget()
+  remembered_command = nil
+  return true
+end
+
+local function send()
+  local mode = vim.fn.mode()
+  if mode == "v" or mode == "V" or mode == "\22" then
+    return neorex.send_selection()
+  end
+  local line = vim.api.nvim_get_current_line()
+  if line:find("\0", 1, true) then
+    return nil, "line contains a NUL byte"
+  end
+  return neorex.send({ text = line })
+end
+
+local branches = {
+  focus = {
+    back = { run = focus_back },
+    left = {
+      run = function()
+        return neorex.navigate("left")
+      end,
+    },
+    down = {
+      run = function()
+        return neorex.navigate("down")
+      end,
+    },
+    up = {
+      run = function()
+        return neorex.navigate("up")
+      end,
+    },
+    right = {
+      run = function()
+        return neorex.navigate("right")
+      end,
+    },
+  },
+  runner = {
+    attach = { run = neorex.attach },
+    close = { run = runner.close },
+    focus = { run = runner.focus },
+    forget = { run = forget },
+    hide = { run = runner.hide },
+    interrupt = { run = runner.interrupt },
+    open = { run = runner.open, choices = { below = true, right = true } },
+    resize = { run = runner.resize },
+    run = { run = run },
+    send = { run = send },
+  },
+}
+
+local function matching(items, prefix, preceding)
+  local result = {}
+  for name in pairs(items) do
+    if vim.startswith(name, prefix) then
+      table.insert(result, (preceding or "") .. name)
+    end
+  end
+  table.sort(result)
+  return result
+end
+
+local function names(items)
+  return table.concat(matching(items, ""), "|")
+end
+
+local function report(message)
+  vim.api.nvim_echo({ { "Neorex: " .. message } }, true, { err = true })
+end
+
+function M.execute(args)
+  local branch, action, argument = unpack(args)
+  local actions = branches[branch]
+  if not actions then
+    return report("expected " .. names(branches))
+  end
+  local command = actions[action]
+  if not command then
+    return report("expected " .. names(actions) .. " after " .. branch)
+  end
+
+  if command.choices then
+    if #args ~= 3 or not command.choices[argument] then
+      return report("expected " .. names(command.choices) .. " after " .. branch .. " " .. action)
+    end
+  elseif #args ~= 2 then
+    return report(branch .. " " .. action .. " takes no arguments")
+  end
+
+  local _, err = command.run(argument)
+  if err then
+    report(err)
+  end
+end
+
+function M.complete(lead, line, cursor)
+  -- Completion can replace multiple tab-separated arguments at once.
+  local preceding, suffix = lead:match("^(.*%s)(%S*)$")
+  local prefix = suffix or lead
+  local ok, parsed = pcall(vim.api.nvim_parse_cmd, line:sub(1, cursor - #prefix), {})
+  if not ok then
+    return {}
+  end
+  local args = parsed.args or {}
+  local branch, action = args[1], args[2]
+  if not branch then
+    return matching(branches, prefix, preceding)
+  end
+  local actions = branches[branch]
+  if not actions or args[3] then
+    return {}
+  end
+  if not action then
+    return matching(actions, prefix, preceding)
+  end
+  local command = actions[action]
+  if command and command.choices then
+    return matching(command.choices, prefix, preceding)
+  end
+  return {}
+end
+
+return M

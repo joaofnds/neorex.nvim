@@ -47,6 +47,7 @@ vim.keymap.set("n", "<F12>", function()
     vim.g.navigation_diagnostic or "", vim.v.errmsg,
   }
 end)
+vim.cmd.runtime("plugin/neorex.lua")
 dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
 """
 
@@ -639,6 +640,155 @@ end
             {"error": "the Rex terminal's program has exited"},
         )
         print("Runner command, bracketed selection and closed-target check passed")
+
+
+class CommandWorkflows(RexHarness):
+    def runner_command(self, action):
+        return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
+
+    def block_placements(self):
+        return {
+            block["block_id"]: block["placement"]
+            for block in self.call("session.list_blocks")["blocks"]
+        }
+
+    def split_beside_editor(self):
+        window = json.loads(self.rex("window", "inspect", "-s", "probe", "--json"))
+        layout = window["layers"][0]["layout"]
+        split = layout["split"]["before"]["split"]
+        return (
+            split["direction"],
+            split["before"]["block_id"],
+            split["after"]["block_id"],
+            split["ratio"],
+        )
+
+    def test_a_delayed_picker_keeps_a_runner_opened_after_the_picker(self):
+        _, source, sibling = self.editor_and_shell("""
+vim.cmd.runtime("plugin/neorex.lua")
+vim.ui.select = function(items, _, choose)
+  vim.api.nvim_create_user_command("ChooseProbeTerminal", function()
+    choose(items[1], 1)
+  end, {})
+end
+""")
+        original = self.block_placements()
+        self.assertEqual(set(original), {source, sibling})
+        self.runner_command("attach")
+        self.runner_command("open below")
+        (runner,) = self.block_placements().keys() - original.keys()
+
+        self.lua("vim.fn.execute(_A)", "ChooseProbeTerminal")
+        self.runner_command("hide")
+
+        self.assertEqual(self.block_placements(), {**original, runner: "detached"})
+
+    def test_hidden_runner_reopens_and_receives_input_in_the_same_terminal(self):
+        _, source, sibling = self.editor_and_shell("""
+vim.cmd.runtime("plugin/neorex.lua")
+vim.keymap.set("n", "R", "<cmd>Neorex runner resize<cr>")
+""")
+        self.assertEqual(self.editor("exists(':Neorex')"), "2")
+        original = self.block_placements()
+        self.assertEqual(set(original), {source, sibling})
+        window = self.editor("win_getid()")
+
+        self.runner_command("open below")
+
+        (runner,) = self.block_placements().keys() - original.keys()
+        self.assertEqual(self.split_beside_editor(), ("vertical", source, runner, 0.5))
+        self.assertEqual(self.focus(), source)
+
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+r")
+        wait_for(
+            lambda: "Runner size" in self.rex("capture", "-s", "probe", "-b", source),
+            True,
+        )
+        self.rex("send-key", "-s", "probe", "-b", source, "ctrl+u", "3", "5", "enter")
+
+        wait_for(self.split_beside_editor, ("vertical", source, runner, 0.65))
+        ready = self.directory / "runner-ready"
+        self.rex(
+            "send",
+            "-s",
+            "probe",
+            "-b",
+            runner,
+            f"neorex_probe=chosen; touch {shlex.quote(str(ready))}\r",
+        )
+        wait_for(ready.is_file, True)
+
+        self.runner_command("hide")
+
+        self.assertEqual(self.block_placements(), {**original, runner: "detached"})
+
+        self.runner_command("open right")
+
+        self.assertEqual(self.block_placements(), {**original, runner: "placed"})
+        self.assertEqual(
+            self.split_beside_editor(), ("horizontal", source, runner, 0.65)
+        )
+        marker = self.directory / "runner-command"
+        self.lua(
+            "vim.fn.setline(1, _A)",
+            'printf %s "$neorex_probe" > ' + shlex.quote(str(marker)),
+        )
+
+        self.runner_command("send")
+
+        wait_for(marker.is_file, True)
+        wait_for(marker.read_text, "chosen")
+        self.assertEqual(self.focus(), source)
+        self.assertEqual(self.editor("win_getid()"), window)
+        self.assertEqual(self.editor("v:errmsg"), "")
+
+        self.runner_command("close")
+
+        self.assertEqual(self.block_placements(), original)
+
+    def test_sending_to_a_closed_runner_keeps_the_other_shell_untouched(self):
+        _, source, sibling = self.editor_and_shell("""
+vim.cmd.runtime("plugin/neorex.lua")
+vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
+""")
+        self.assertEqual(self.editor("exists(':Neorex')"), "2")
+        original = self.block_placements()
+        self.runner_command("open below")
+        (runner,) = self.block_placements().keys() - original.keys()
+        ready = self.directory / "sibling-ready"
+        input_file = self.directory / "sibling-input"
+        self.rex(
+            "send",
+            "-s",
+            "probe",
+            "-b",
+            sibling,
+            f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
+            f'printf %s "$line" > {shlex.quote(str(input_file))}\r',
+        )
+        wait_for(ready.is_file, True)
+        self.rex("block", "close", "-s", "probe", runner)
+        self.rex("block", "rename", "-s", "probe", sibling, runner)
+        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
+        self.assertEqual(self.editor("v:errmsg"), "")
+
+        self.rex("send-key", "-s", "probe", "-b", source, "shift+q")
+
+        wait_for(
+            lambda: "Neorex:" in self.rex("capture", "-s", "probe", "-b", source), True
+        )
+        self.assertEqual(self.block_placements(), original)
+        self.assertEqual(self.focus(), source)
+        self.rex("send", "-s", "probe", "-b", sibling, "barrier\r")
+        wait_for(input_file.is_file, True)
+        wait_for(input_file.read_bytes, b"barrier")
+
+        self.rex("send-key", "-s", "probe", "-b", source, "enter")
+        self.runner_command("open below")
+
+        (replacement,) = self.block_placements().keys() - original.keys()
+        self.assertNotEqual(replacement, runner)
+        self.assertEqual(self.focus(), source)
 
 
 if __name__ == "__main__":

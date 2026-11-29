@@ -1,56 +1,9 @@
+local rex = require("neorex.rex")
+local runner = require("neorex.runner")
+
 local M = {}
 local keys = { left = "h", down = "j", up = "k", right = "l" }
-local block_id = ("^block:xxxxxxxx%-xxxx%-xxxx%-xxxx%-xxxxxxxxxxxx$"):gsub("x", "%%x")
-local runner, latest_picker
-
-local function inside_rex()
-  return (vim.env.REX_BLOCK or "") ~= "" and (vim.env.REX_SERVER or "") ~= ""
-end
-
-local function run(args, stdin)
-  local bin_dir = vim.env.REX_BIN_DIR
-  local cli = "rex"
-  if bin_dir and bin_dir ~= "" then
-    cli = vim.fs.joinpath(bin_dir, "rex")
-  end
-
-  local argv = { cli, "--autostart=false", "--timeout=750ms" }
-  vim.list_extend(argv, args)
-
-  local started, process = pcall(vim.system, argv, { stdin = stdin })
-  if not started then
-    return nil, tostring(process)
-  end
-
-  local result = process:wait(1000)
-  if not result or result.code == 124 then
-    return nil, "timed out waiting for rex"
-  end
-
-  if result.signal ~= 0 then
-    return nil, "rex terminated by signal " .. result.signal
-  end
-
-  if result.code ~= 0 then
-    local detail = vim.trim(result.stderr)
-    if detail == "" then
-      detail = "rex exited with code " .. result.code
-    end
-
-    return nil, detail
-  end
-
-  return result.stdout
-end
-
-local function request(args, stdin)
-  local output, err = run(args, stdin)
-  if not output then
-    return nil, err
-  end
-
-  return true
-end
+local latest_picker
 
 ---@param direction "left"|"down"|"up"|"right"
 ---@return boolean? accepted
@@ -70,16 +23,16 @@ function M.navigate(direction)
     return true
   end
 
-  if not inside_rex() then
+  if not rex.inside() then
     return false
   end
 
-  return request({ "focus", "-s", vim.env.REX_BLOCK, direction })
+  return rex.request({ "focus", "-s", vim.env.REX_BLOCK, direction })
 end
 
 local function positions(node, path, result)
   if node.block_id and node.block_id ~= vim.NIL then
-    assert(type(node.block_id) == "string" and node.block_id:match(block_id))
+    assert(runner.valid_id(node.block_id))
     result[node.block_id] = path
     return
   end
@@ -149,25 +102,6 @@ local function terminals(output, editor)
   return contains_editor and choices or {}
 end
 
-local function terminal_error(source, block)
-  local target = vim.json.encode({ block_id = block })
-  local output, err = run({ "api", "call", "-s", source, "com.superlogical.terminal.process", target })
-  if not output then
-    return err
-  end
-
-  local ok, process = pcall(vim.json.decode, output)
-  if not ok or type(process) ~= "table" or process.last_exit == nil then
-    return "invalid Rex terminal process"
-  end
-
-  if process.last_exit ~= vim.NIL then
-    return "the Rex terminal's program has exited"
-  end
-
-  return nil
-end
-
 ---@param on_attach? fun(block: string)
 ---@return boolean? opened
 ---@return string? error
@@ -176,12 +110,12 @@ function M.attach(on_attach)
     return nil, "expected an attachment callback"
   end
 
-  if not inside_rex() then
+  if not rex.inside() then
     return nil, "Neovim is outside Rex"
   end
 
   local editor = vim.env.REX_BLOCK
-  local output, err = run({ "window", "inspect", "-s", editor, "--json" })
+  local output, err = rex.run({ "window", "inspect", "-s", editor, "--json" })
   if not output then
     return nil, err
   end
@@ -195,6 +129,7 @@ function M.attach(on_attach)
     return nil, "no other Rex terminals in this window"
   end
 
+  local _, picker_revision = runner.selected()
   latest_picker = choices
   vim.ui.select(choices, {
     prompt = "Attach Rex terminal:",
@@ -207,19 +142,20 @@ function M.attach(on_attach)
     end
 
     latest_picker = nil
-    if not choice then
+    local _, revision = runner.selected()
+    if not choice or revision ~= picker_revision then
       return
     end
 
-    local reason = terminal_error(editor, choice.id)
+    local reason = runner.terminal_error(editor, choice.id)
     if reason then
       vim.notify(reason, vim.log.levels.WARN)
       return
     end
 
-    runner = choice.id
+    runner.select(choice.id)
     if on_attach then
-      on_attach(runner)
+      on_attach(choice.id)
     end
   end)
   return true
@@ -229,7 +165,7 @@ end
 ---@return boolean? accepted
 ---@return string? error
 function M.send(input)
-  if not inside_rex() then
+  if not rex.inside() then
     return nil, "Neovim is outside Rex"
   end
 
@@ -245,13 +181,13 @@ function M.send(input)
 
   local block = input.block
   if block == nil then
-    block = runner
+    block = runner.selected()
     if not block then
       return nil, "attach a Rex terminal first"
     end
   end
 
-  if type(block) ~= "string" or not block:match(block_id) then
+  if not runner.valid_id(block) then
     return nil, "expected a full Rex block ID"
   end
 
@@ -260,18 +196,21 @@ function M.send(input)
   end
 
   local source = vim.env.REX_BLOCK
-  local err = terminal_error(source, block)
+  local err = runner.terminal_error(source, block)
   if err then
+    if block == runner.selected() then
+      err = err .. "\nChoose another runner with :Neorex runner attach or open."
+    end
     return nil, err
   end
 
   local payload = vim.json.encode({ block_id = block, event = { type = "paste", payload = { text = input.text } } })
-  local pasted, paste_err = request({ "api", "call", "-s", source, "block.event", "-" }, payload)
+  local pasted, paste_err = rex.request({ "api", "call", "-s", source, "block.event", "-" }, payload)
   if not pasted then
     return nil, paste_err
   end
 
-  local submitted, submit_err = request({ "send-key", "-s", source, "-b", block, "enter" })
+  local submitted, submit_err = rex.request({ "send-key", "-s", source, "-b", block, "enter" })
   if not submitted then
     return nil, "Rex accepted the paste but did not confirm Enter: " .. tostring(submit_err)
   end
