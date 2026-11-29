@@ -926,14 +926,21 @@ check("submits Visual text with the documented selection mapping", function()
   vim.cmd.normal({ args = { "\27" }, bang = true })
 end)
 
-check("guides a typed Visual send to the selection mapping", function()
+check("registers :Neorex without a range", function()
+  local command = vim.api.nvim_get_commands({}).Neorex
+
+  assert(command ~= nil, "expected :Neorex command to be registered")
+  equal(nil, command.range)
+end)
+
+check("rejects a typed Visual command range on runner send", function()
   attach_runner()
   vim.api.nvim_set_current_line("make test")
   vim.cmd.normal({ args = { "0wve" }, bang = true })
 
   vim.api.nvim_feedkeys(vim.keycode(":Neorex runner send<CR>"), "xt", false)
 
-  equal("Neorex: use a Visual mapping with <Cmd>Neorex runner send<CR> to send the selection", vim.v.errmsg)
+  assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
   no_cli()
 end)
 
@@ -944,7 +951,7 @@ check("rejects a numeric send range that matches the previous Visual selection",
 
   vim.api.nvim_feedkeys(vim.keycode(":1,2Neorex runner send<CR>"), "xt", false)
 
-  equal("Neorex: use a Visual mapping with <Cmd>Neorex runner send<CR> to send the selection", vim.v.errmsg)
+  assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
   no_cli()
 end)
 
@@ -953,7 +960,7 @@ check("rejects a line range on runner clear", function()
 
   vim.api.nvim_feedkeys(vim.keycode(":1Neorex runner clear<CR>"), "xt", false)
 
-  equal("Neorex: this command does not accept a line range", vim.v.errmsg)
+  assert(vim.startswith(vim.v.errmsg, "E481:"), vim.v.errmsg)
   no_cli()
 end)
 
