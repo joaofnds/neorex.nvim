@@ -54,15 +54,15 @@ On macOS, the default Option-Command-Arrows switch Rex panes directly. An alias 
 | Command | Behavior |
 | --- | --- |
 | `:Neorex focus {left\|down\|up\|right}` | Focus the next Neovim split or Rex pane in that direction. |
-| `:Neorex focus back` | Focus the previous Neovim window or Rex pane. |
+| `:Neorex focus back` | Focus the alternate Neovim window if one exists. Otherwise, in Rex, go back in Rex focus history. |
 
-Outside Rex, movement stays inside Neovim. For macros that cross into Rex, wait for focus to change before sending the next key.
+Outside Rex, movement stays inside Neovim. When crossing into Rex, wait for focus to change before sending the next key. Keys queued before the change can still go to Neovim.
 
 ## Runner
 
 Use `:Neorex runner attach` to choose a running terminal in the current Rex window, or `:Neorex runner open below` to start one. Tab completes actions after `:Neorex runner`.
 
-When a command needs to choose a runner, Neorex attaches immediately if there’s one eligible terminal. With several, the picker shows their positions and labels. For duplicate labels it also shows the working directory when Rex reports it.
+When a command needs to choose a runner, Neorex attaches immediately if there’s one eligible terminal. With several, the picker shows their positions and labels. For duplicate labels it also shows the working directory when Rex reports it. On selection, Neorex checks that the chosen pane is still visible in that window and the terminal is running.
 
 | Command | Behavior |
 | --- | --- |
@@ -79,7 +79,7 @@ When a command needs to choose a runner, Neorex attaches immediately if there’
 | `:Neorex runner resize` | Set the runner’s share of its current split to a percentage. |
 | `:Neorex runner interrupt` | Send Ctrl-C to the runner. |
 
-`run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. If it closes, use `open` to start another or `attach` to pick an existing one.
+`run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. After it closes, `run` and `send` require you to `open` a new runner or `attach` an existing terminal.
 
 If Rex did not confirm an `open`, look for the new terminal. Use `attach` if it appeared. Neorex asks before opening another.
 

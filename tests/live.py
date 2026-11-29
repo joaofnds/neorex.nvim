@@ -662,6 +662,17 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
     def terminal_screen(self, block):
         return self.rex("capture", "-s", "probe", "-b", block)
 
+    def capture_next_terminal_line(self, block):
+        ready = self.directory / "terminal-ready"
+        captured = self.directory / "terminal-input"
+        self.type_terminal(
+            block,
+            f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
+            f'printf %s "$line" > {shlex.quote(str(captured))}\r',
+        )
+        wait_for(ready.is_file, True)
+        return captured
+
     def start_resize(self, source):
         self.press_terminal(source, "space", "x", "s")
         wait_for(lambda: "Runner size" in self.terminal_screen(source), True)
@@ -820,6 +831,42 @@ end
 
         self.assertEqual(self.block_placements(), {**original, runner: "detached"})
 
+    def test_send_picker_rejects_a_terminal_detached_after_listing(self):
+        _, _, shell = self.editor_for_commands("""
+vim.ui.select = function(items, options, choose)
+  vim.api.nvim_create_user_command("ChooseProbeTerminal", function()
+    for index, item in ipairs(items) do
+      if options.format_item(item):find("detaching", 1, true) then
+        return choose(item, index)
+      end
+    end
+    error("detaching terminal missing from picker")
+  end, {})
+end
+vim.notify = function(message, level)
+  if level == vim.log.levels.WARN then vim.g.warning = message end
+end
+""")
+        (detaching,) = self.call(
+            "session.new_split",
+            anchor_id=shell,
+            direction="vertical",
+            side="after",
+            layout={"block": {"flavor": "com.superlogical.terminal.shell"}},
+        )["block_ids"]
+        self.rex("block", "rename", "-s", "probe", detaching, "detaching")
+        captured = self.capture_next_terminal_line(detaching)
+        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
+        self.runner_command("send")
+        self.call("session.detach_block", block_id=detaching)
+
+        self.lua("vim.fn.execute(_A)", "ChooseProbeTerminal")
+
+        self.type_terminal(detaching, "barrier\r")
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"barrier")
+        self.assertNotEqual(self.editor("get(g:, 'warning', '')"), "")
+
     def test_hidden_runner_reopens_and_receives_input_in_the_same_terminal(self):
         _, source, sibling = self.editor_with_mappings()
         self.assertEqual(self.editor("exists(':Neorex')"), "2")
@@ -874,6 +921,31 @@ end
 
         wait_for(self.block_placements, original)
 
+    def test_send_after_closing_a_runner_requires_explicit_attach(self):
+        _, _, sibling = self.editor_for_commands()
+        original = self.block_placements()
+        self.runner_command("open below")
+        captured = self.capture_next_terminal_line(sibling)
+        self.runner_command("close")
+        self.assertEqual(self.block_placements(), original)
+        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
+
+        accepted, *error = json.loads(
+            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner send")
+        )
+
+        self.type_terminal(sibling, "barrier\r")
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"barrier")
+        self.assertFalse(accepted)
+        self.assertIn(":Neorex runner attach or open", error[0])
+
+        self.runner_command("attach")
+        marker = self.directory / "sent-after-attaching"
+        self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
+        self.runner_command("send")
+        wait_for(marker.is_file, True)
+
     def test_sending_to_a_closed_runner_keeps_the_other_shell_untouched(self):
         _, source, sibling = self.editor_for_commands("""
 vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
@@ -882,14 +954,7 @@ vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
         original = self.block_placements()
         self.runner_command("open below")
         (runner,) = self.block_placements().keys() - original.keys()
-        ready = self.directory / "sibling-ready"
-        input_file = self.directory / "sibling-input"
-        self.type_terminal(
-            sibling,
-            f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
-            f'printf %s "$line" > {shlex.quote(str(input_file))}\r',
-        )
-        wait_for(ready.is_file, True)
+        input_file = self.capture_next_terminal_line(sibling)
         self.rex("block", "close", "-s", "probe", runner)
         self.rex("block", "rename", "-s", "probe", sibling, runner)
         self.lua("vim.fn.setline(1, _A)", "unexpected-input")

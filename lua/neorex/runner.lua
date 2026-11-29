@@ -174,6 +174,20 @@ local function running_terminals(choices, editor)
   return running
 end
 
+local function window_terminals(editor)
+  local output, err = rex.run({ "window", "inspect", "-s", editor, "--json" })
+  if not output then
+    return nil, err
+  end
+
+  local ok, candidates, contains_editor = pcall(terminals, output, editor)
+  if not ok then
+    return nil, "invalid Rex window"
+  end
+
+  return contains_editor and candidates or {}
+end
+
 ---@param options { suggest_open?: boolean, on_attach?: fun(block: string) }
 function M.attach(options)
   local on_attach = options.on_attach
@@ -186,18 +200,9 @@ function M.attach(options)
   end
 
   local editor = vim.env.REX_BLOCK
-  local output, err = rex.run({ "window", "inspect", "-s", editor, "--json" })
-  if not output then
+  local candidates, err = window_terminals(editor)
+  if not candidates then
     return nil, err
-  end
-
-  local ok, candidates, contains_editor = pcall(terminals, output, editor)
-  if not ok then
-    return nil, "invalid Rex window"
-  end
-
-  if not contains_editor then
-    return nil, "no other Rex terminals in this window"
   end
 
   local choices, inspect_err = running_terminals(candidates, editor)
@@ -213,11 +218,6 @@ function M.attach(options)
   end
 
   local function attach_terminal(block)
-    local _, reason = terminal_status({ source = editor, block = block })
-    if reason then
-      return nil, reason
-    end
-
     select_runner(block)
     if on_attach then
       on_attach(block)
@@ -225,9 +225,33 @@ function M.attach(options)
     return true
   end
 
+  local function attach_visible_terminal(block)
+    local _, reason = terminal_status({ source = editor, block = block })
+    if reason then
+      return nil, reason
+    end
+
+    local current, inspect_reason = window_terminals(editor)
+    if not current then
+      return nil, inspect_reason
+    end
+    if not vim.iter(current):any(function(candidate)
+      return candidate.id == block
+    end) then
+      return nil, "the chosen terminal is no longer visible in this Rex window"
+    end
+
+    return attach_terminal(block)
+  end
+
   if #choices == 1 then
     latest_picker = nil
-    return attach_terminal(choices[1].id)
+    local block = choices[1].id
+    local _, reason = terminal_status({ source = editor, block = block })
+    if reason then
+      return nil, reason
+    end
+    return attach_terminal(block)
   end
 
   local picker_revision = selection_revision
@@ -247,7 +271,7 @@ function M.attach(options)
       return
     end
 
-    local _, reason = attach_terminal(choice.id)
+    local _, reason = attach_visible_terminal(choice.id)
     if reason then
       vim.notify(reason, vim.log.levels.WARN)
     end
@@ -422,7 +446,8 @@ function M.close()
 
   local closed, reason = rex.request({ "block", "close", "-s", vim.env.REX_BLOCK, block })
   if closed and selected == block then
-    select_runner(nil)
+    -- Keep the target so the next send cannot silently attach to a different terminal.
+    selection_revision = selection_revision + 1
   end
 
   return closed, reason

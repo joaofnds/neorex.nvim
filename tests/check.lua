@@ -81,6 +81,7 @@ local function inspect_process(block)
 end
 
 local paste = { "api", "call", "-s", editor, "block.event", "-" }
+local inspect_window = { "window", "inspect", "-s", editor, "--json" }
 
 local function enter(block)
   return { "send-key", "-s", editor, "-b", block, "enter" }
@@ -343,14 +344,14 @@ end
 
 local function attach_runner()
   picker()("bottom")
-  recorded_calls(inspect_process(runner))
   vim.fn.delete(vim.env.NEOREX_CALLS)
 end
 
-local function seed_only_runner()
-  local layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } } }
+local function seed_only_runner(id)
+  id = id or runner
+  local layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = id } } }
   vim.env.NEOREX_VIEW = vim.json.encode({
-    layers = { { kind = "tiled", layout = layout, blocks = { terminal(editor), terminal(runner) } } },
+    layers = { { kind = "tiled", layout = layout, blocks = { terminal(editor), terminal(id) } } },
   })
   set_picker(function()
     error("opened a one-item picker")
@@ -362,7 +363,7 @@ check("explicit attach selects the only neighboring terminal without a picker", 
 
   vim.cmd("Neorex runner attach")
 
-  recorded_calls({ "window", "inspect", "-s", editor, "--json" }, inspect_process(runner), inspect_process(runner))
+  recorded_calls(inspect_window, inspect_process(runner), inspect_process(runner))
   assert(neorex.send({ text = "pwd" }))
   pasted(runner, "pwd")
 end)
@@ -382,6 +383,19 @@ check("send submits the current line to the only eligible terminal without a pic
   vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
 
   pasted(runner, "pwd")
+end)
+
+check("send leaves the remaining terminal alone after closing the runner", function()
+  attach_runner()
+  vim.cmd("Neorex runner close")
+  seed_only_runner(other)
+  vim.env.NEOREX_MISSING_TERMINAL = runner
+  vim.api.nvim_set_current_line("pwd")
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
+  no_submission()
+  assert(vim.v.errmsg:find("Choose another runner", 1, true))
 end)
 
 check("attach skips a terminal removed during discovery", function()
@@ -429,7 +443,7 @@ check("run sends to the terminal chosen after the mapping returns", function()
   vim.api.nvim_feedkeys("pwd\r", "n", false)
   choose()
 
-  recorded_calls(inspect_process(runner), inspect_process(runner), paste, enter(runner))
+  recorded_calls(inspect_process(runner), inspect_window, inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
 end)
 
@@ -451,7 +465,7 @@ check("a one-off uses the chosen runner and leaves the repeat command unset", fu
   vim.api.nvim_feedkeys("pwd\r", "n", false)
   choose()
 
-  recorded_calls(inspect_process(runner), inspect_process(runner), paste, enter(runner))
+  recorded_calls(inspect_process(runner), inspect_window, inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
 
   vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "ls\r", "mx", false)
@@ -692,7 +706,11 @@ check("attaches by position and preserves the selection on cancellation", functi
 end)
 
 for name, failure in pairs({
-  closed = { variable = "NEOREX_REX_ERROR", value = "block disappeared", warning = "block disappeared" },
+  closed = {
+    variable = "NEOREX_MISSING_TERMINAL",
+    value = other,
+    warning = "block no longer exists",
+  },
   exited = {
     variable = "NEOREX_PROCESS",
     value = '{"last_exit":{"exit_code":0}}',
@@ -728,6 +746,23 @@ check("only the newest open picker can change the runner", function()
   second("top")
   assert(neorex.send({ text = "ls" }))
   pasted(other, "ls")
+end)
+
+check("a picker cannot attach a terminal that left the window", function()
+  local attached
+  local choose = picker(function(id)
+    attached = id
+  end)
+  seed_only_runner(other)
+  vim.cmd.messages("clear")
+
+  choose("bottom")
+
+  equal(nil, attached)
+  equal(
+    "the chosen terminal is no longer visible in this Rex window",
+    vim.api.nvim_exec2("messages", { output = true }).output
+  )
 end)
 
 check("ignores an older callback after the new runner is selected", function()
@@ -777,7 +812,7 @@ check("sends the original visual selection after a delayed runner choice", funct
   vim.api.nvim_set_current_line("modified buffer")
   assert(choose, "runner picker did not open")()
 
-  recorded_calls(inspect_process(other), inspect_process(other), paste, enter(other))
+  recorded_calls(inspect_process(other), inspect_window, inspect_process(other), paste, enter(other))
   pasted(other, "test")
 end)
 
