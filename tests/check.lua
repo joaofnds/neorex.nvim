@@ -132,6 +132,13 @@ check("documented attach mapping reports the error outside Rex", function()
   no_cli()
 end)
 
+check("clear without an attached runner shows how to pick one", function()
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xc"), "mx", false)
+
+  equal("Neorex: choose a runner with :Neorex runner attach or open", vim.v.errmsg)
+  no_cli()
+end)
+
 check("returns to the previous Neovim window without contacting Rex", function()
   local previous = vim.api.nvim_get_current_win()
   vim.cmd("rightbelow vsplit")
@@ -794,6 +801,26 @@ check("reports a stale attachment without redirecting or retrying", function()
     { neorex.send({ text = "ls" }) }
   )
   recorded_calls(inspect_process(runner))
+end)
+
+check("clear reports a closed runner without redirecting or retrying", function()
+  attach_runner()
+  vim.env.NEOREX_REX_ERROR = "block no longer exists"
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xc"), "mx", false)
+
+  equal(
+    "Neorex: block no longer exists\nIf the runner closed, choose another with :Neorex runner attach or open.",
+    vim.v.errmsg
+  )
+  recorded_calls({
+    "api",
+    "call",
+    "-s",
+    editor,
+    "com.superlogical.terminal.clear",
+    vim.json.encode({ block_id = runner }),
+  })
 end)
 
 local lines = { "some αβ", "a much longer line", "x" }

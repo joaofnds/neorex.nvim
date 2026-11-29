@@ -32,6 +32,7 @@ return {
     { "<leader>x=", "<cmd>Neorex runner open right<cr>", desc = "Open runner right" },
     { "<leader>xr", "<cmd>Neorex runner run<cr>", desc = "Run command in Rex" },
     { "<leader>xR", "<cmd>Neorex runner run once<cr>", desc = "Run a one-off command in Rex" },
+    { "<leader>xc", "<cmd>Neorex runner clear<cr>", desc = "Clear Rex runner screen" },
     { "<leader>xl", "<cmd>Neorex runner send<cr>", mode = { "n", "x" }, desc = "Send to Rex" },
   },
 }
@@ -64,13 +65,14 @@ For duplicate labels, the picker also shows the working directory when Rex repor
 | `:Neorex runner run once` | Pick a runner if needed and prompt for a one-off. Keep the remembered command. |
 | `:Neorex runner forget` | Clear the remembered command. |
 | `:Neorex runner send` | Pick a runner if needed and send the current line or exact Visual selection. |
+| `:Neorex runner clear` | Clear the attached terminal's screen and scrollback, keeping its current line. Has no effect in a full-screen program. |
 | `:Neorex runner focus` | Focus the runner pane. |
 | `:Neorex runner hide` | Take the runner out of the layout and keep it running. Use `open` to show it again. |
 | `:Neorex runner close` | Close the runner terminal. |
 | `:Neorex runner resize` | Set the runner’s share of its current split to a percentage. |
 | `:Neorex runner interrupt` | Send Ctrl-C to the runner. |
 
-`run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. If it closes, use `open` to start another or `attach` to pick an existing one before sending again.
+`run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. If it closes, use `open` to start another or `attach` to pick an existing one.
 
 If Rex did not confirm an `open`, look for the new terminal. Use `attach` if it appeared. Neorex asks before opening another.
 

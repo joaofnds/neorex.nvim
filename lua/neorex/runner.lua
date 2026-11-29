@@ -382,6 +382,20 @@ function M.open(side)
   return true
 end
 
+function M.clear()
+  local block, err = M.target()
+  if not block then
+    return nil, err
+  end
+
+  local cleared, reason = rex.call("com.superlogical.terminal.clear", { block_id = block })
+  if not cleared then
+    return nil, reason .. "\nIf the runner closed, choose another with :Neorex runner attach or open."
+  end
+
+  return true
+end
+
 function M.focus()
   local block, err = M.target()
   if not block then

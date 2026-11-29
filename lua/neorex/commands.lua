@@ -122,6 +122,7 @@ local branches = {
         return runner.attach({ select_single = true, suggest_open = true })
       end,
     },
+    clear = { run = runner.clear },
     close = { run = runner.close },
     focus = { run = runner.focus },
     forget = { run = forget },

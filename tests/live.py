@@ -752,6 +752,34 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
         wait_for(output.read_text, "test\none  off\nescaped space\ntest\n")
         self.assertEqual(self.focus(), source)
 
+    def test_clear_removes_runner_output_and_keeps_the_current_line_and_focus(self):
+        _, source, runner = self.editor_with_mappings()
+        self.runner_command("attach")
+        rows = self.call("com.superlogical.terminal.size", block_id=runner)["rows"]
+        output = r"scrollback-marker\n" + r"\n" * rows + r"screen-marker\n"
+        self.type_terminal(runner, f"printf '{output}'\r")
+        wait_for(
+            lambda: "screen-marker" in self.terminal_screen(runner).splitlines(),
+            True,
+        )
+        self.assertIn("scrollback-marker", self.terminal_screen(runner).splitlines())
+        pending = "printf '%s\\n'"
+        self.type_terminal(runner, pending)
+        wait_for(lambda: pending in self.terminal_screen(runner), True)
+
+        self.press_terminal(source, "space", "x", "c")
+
+        wait_for(lambda: "scrollback-marker" in self.terminal_screen(runner), False)
+        screen = self.terminal_screen(runner)
+        self.assertNotIn("screen-marker", screen)
+        self.assertIn(pending, screen)
+        self.assertEqual(self.focus(), source)
+        self.type_terminal(runner, " after-clear-output\r")
+        wait_for(
+            lambda: "after-clear-output" in self.terminal_screen(runner).splitlines(),
+            True,
+        )
+
     def test_a_delayed_picker_keeps_a_runner_opened_after_the_picker(self):
         _, source, sibling = self.editor_for_commands("""
 vim.ui.select = function(items, _, choose)
