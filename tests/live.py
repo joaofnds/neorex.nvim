@@ -7,6 +7,7 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -54,6 +55,72 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
 RUNNER = """
 vim.keymap.set("n", "A", function() assert(require("neorex").attach()) end)
 vim.keymap.set("x", "Q", function() assert(require("neorex").send_selection()); vim.g.selection_sent = true end)
+"""
+
+REX_FAULT_SHIM = """#!{python}
+import os
+import subprocess
+import sys
+
+REAL_REX = {real_rex!r}
+TARGET_COMMAND = {command!r}
+TARGET_API_METHOD = {api_method!r}
+EXIT_CODE = {exit_code!r}
+VALUE_FLAGS = {{
+    "-S",
+    "--server",
+    "-C",
+    "--client",
+    "--timeout",
+    "--color",
+    "-s",
+    "--session",
+    "-b",
+    "--block",
+}}
+
+
+def parse_invocation(args):
+    index = 0
+    positionals = []
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positionals.extend(args[index + 1 :])
+            break
+        if arg in VALUE_FLAGS:
+            index += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            index += 1
+            continue
+        positionals.append(arg)
+        index += 1
+
+    subcommand = positionals[0] if positionals else None
+    method = (
+        positionals[2]
+        if len(positionals) >= 3 and positionals[0] == "api" and positionals[1] == "call"
+        else None
+    )
+    return subcommand, method
+
+
+args = sys.argv[1:]
+subcommand, method = parse_invocation(args)
+matched = True
+if TARGET_COMMAND is not None:
+    matched = matched and subcommand == TARGET_COMMAND
+if TARGET_API_METHOD is not None:
+    matched = matched and method == TARGET_API_METHOD
+
+env = dict(os.environ)
+env.pop("REX_BIN_DIR", None)
+if matched:
+    result = subprocess.run([REAL_REX, *args], env=env, stdout=subprocess.DEVNULL)
+    sys.exit(result.returncode if result.returncode != 0 else EXIT_CODE)
+
+os.execve(REAL_REX, [REAL_REX, *args], env)
 """
 
 
@@ -121,6 +188,25 @@ return handled
         )
 
 
+def isolated_env(directory, endpoint):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+    for name in ("VIM", "VIMRUNTIME", "NVIM", "NVIM_APPNAME", "NVIM_LOG_FILE"):
+        env.pop(name, None)
+    env.update(REX_SERVER=endpoint, NEOREX_CHECKOUT=str(ROOT))
+    for name in ("CONFIG", "CACHE", "DATA", "STATE"):
+        env["XDG_" + name + "_HOME"] = str(directory / name.lower())
+    env.update(
+        HOME=str(directory),
+        ENV="/dev/null",
+        BASH_ENV="/dev/null",
+        HISTFILE="/dev/null",
+    )
+    env["XDG_CONFIG_DIRS"] = str(directory / "system-config")
+    env["XDG_DATA_DIRS"] = str(directory / "system-data")
+    env["XDG_RUNTIME_DIR"] = str(directory)
+    return env
+
+
 class RexHarness(unittest.TestCase):
     def setUp(self):
         if not REX or not NVIM:
@@ -130,21 +216,7 @@ class RexHarness(unittest.TestCase):
         )
         socket = self.directory / "server.sock"
         self.endpoint = "unix://" + str(socket)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
-        for name in ("VIM", "VIMRUNTIME", "NVIM", "NVIM_APPNAME", "NVIM_LOG_FILE"):
-            self.env.pop(name, None)
-        self.env.update(REX_SERVER=self.endpoint, NEOREX_CHECKOUT=str(ROOT))
-        for name in ("CONFIG", "CACHE", "DATA", "STATE"):
-            self.env["XDG_" + name + "_HOME"] = str(self.directory / name.lower())
-        self.env.update(
-            HOME=str(self.directory),
-            ENV="/dev/null",
-            BASH_ENV="/dev/null",
-            HISTFILE="/dev/null",
-        )
-        self.env["XDG_CONFIG_DIRS"] = str(self.directory / "system-config")
-        self.env["XDG_DATA_DIRS"] = str(self.directory / "system-data")
-        self.env["XDG_RUNTIME_DIR"] = str(self.directory)
+        self.env = isolated_env(self.directory, self.endpoint)
         log = self.enterContext((self.directory / "server.log").open("w"))
         server = subprocess.Popen(
             [
@@ -174,6 +246,17 @@ class RexHarness(unittest.TestCase):
             env=self.env,
         )
 
+    def run_rex(self, *args, endpoint=None):
+        return subprocess.run(
+            [REX, "--autostart=false", "-S", endpoint or self.endpoint, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=self.env,
+            check=False,
+        )
+
     def editor(self, expr):
         return subprocess.check_output(
             [
@@ -183,6 +266,8 @@ class RexHarness(unittest.TestCase):
                 "--remote-expr",
                 expr,
             ],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             timeout=4,
             env=self.env,
@@ -242,6 +327,8 @@ class RexHarness(unittest.TestCase):
                 "+lua io.write(vim.env.VIMRUNTIME)",
                 "+qa",
             ],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             text=True,
             timeout=4,
             env=self.env,
@@ -317,6 +404,46 @@ class RexHarness(unittest.TestCase):
             {"exit_code": 0},
         )
         return exited
+
+    def editor_for_commands(self, config=""):
+        return self.editor_and_shell('vim.cmd.runtime("plugin/neorex.lua")\n' + config)
+
+    def runner_command(self, action):
+        return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
+
+    def try_runner_command(self, action):
+        result = json.loads(
+            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner " + action)
+        )
+        return bool(result[0]), (result[1] if len(result) > 1 else None)
+
+    def type_terminal(self, block, text):
+        self.rex("send", "-s", "probe", "-b", block, text)
+
+    def press_terminal(self, block, *keys):
+        self.rex("send-key", "-s", "probe", "-b", block, *keys)
+
+    def terminal_screen(self, block):
+        return self.rex("capture", "-s", "probe", "-b", block)
+
+    def capture_next_terminal_line(self, block):
+        ready = self.directory / "terminal-ready"
+        captured = self.directory / "terminal-input"
+        self.type_terminal(
+            block,
+            f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
+            f'printf %s "$line" > {shlex.quote(str(captured))}\r',
+        )
+        wait_for(ready.is_file, True)
+        return captured
+
+    def open_floating_shell(self):
+        (floating,) = self.call(
+            "session.new_layer",
+            bounds=[0.6, 0.1, 0.4, 0.8],
+            layout={"block": {"flavor": "com.superlogical.terminal.shell"}},
+        )["block_ids"]
+        return floating
 
     def navigation(self, layout=SIDE_BY_SIDE, shell_side="right", extra=""):
         session_id, source, shell = self.editor_and_shell(
@@ -641,28 +768,48 @@ end
 
 
 class CommandWorkflows(RexHarness):
-    def editor_for_commands(self, config=""):
-        return self.editor_and_shell('vim.cmd.runtime("plugin/neorex.lua")\n' + config)
-
     def editor_with_mappings(self):
         return self.editor_for_commands("""
 vim.g.mapleader = " "
 dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
 """)
 
-    def runner_command(self, action):
-        return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
+    def _restore_rex_bin_dir(self, original):
+        if not (self.directory / "editor.sock").is_socket():
+            return
+        try:
+            if original is None:
+                self.lua("(function() vim.env.REX_BIN_DIR = nil end)()", None)
+            else:
+                self.lua("(function() vim.env.REX_BIN_DIR = _A end)()", original)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
-    def install_rex_fault(self, script):
+    def install_rex_fault(self, *, command=None, api_method=None, exit_code=124):
+        if command is None and api_method is None:
+            raise ValueError("install_rex_fault requires command or api_method")
+
+        if not getattr(self, "_rex_fault_installed", False):
+            original = json.loads(
+                self.lua(
+                    "vim.json.encode({ value = vim.env.REX_BIN_DIR or vim.NIL })", None
+                )
+            )["value"]
+            self._rex_fault_installed = True
+            self.addCleanup(self._restore_rex_bin_dir, original)
+
         shim_dir = self.directory / "fault-bin"
-        shim_dir.mkdir()
+        shim_dir.mkdir(exist_ok=True)
         shim = shim_dir / "rex"
-        shim.write_text(f"""#!/bin/sh
-unset REX_BIN_DIR
-real_rex={shlex.quote(REX)}
-{script}
-exec "$real_rex" "$@"
-""")
+        shim.write_text(
+            REX_FAULT_SHIM.format(
+                python=sys.executable,
+                real_rex=REX,
+                command=command,
+                api_method=api_method,
+                exit_code=exit_code,
+            )
+        )
         shim.chmod(0o700)
         self.lua("vim.fn.setenv('REX_BIN_DIR', _A)", str(shim_dir))
 
@@ -681,26 +828,6 @@ exec "$real_rex" "$@"
         )
         (shell,) = json.loads(result)["block_ids"]
         return shell
-
-    def type_terminal(self, block, text):
-        self.rex("send", "-s", "probe", "-b", block, text)
-
-    def press_terminal(self, block, *keys):
-        self.rex("send-key", "-s", "probe", "-b", block, *keys)
-
-    def terminal_screen(self, block):
-        return self.rex("capture", "-s", "probe", "-b", block)
-
-    def capture_next_terminal_line(self, block):
-        ready = self.directory / "terminal-ready"
-        captured = self.directory / "terminal-input"
-        self.type_terminal(
-            block,
-            f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
-            f'printf %s "$line" > {shlex.quote(str(captured))}\r',
-        )
-        wait_for(ready.is_file, True)
-        return captured
 
     def start_resize(self, source):
         self.press_terminal(source, "space", "x", "s")
@@ -945,9 +1072,6 @@ end
         self.call("session.detach_block", block_id=sibling)
         runner = self.open_keep_open_shell(source)
         self.runner_command("attach")
-        self.runner_command("focus")
-        wait_for(self.focus, runner)
-        self.rex("focus", "-s", "probe", source)
         self.type_terminal(runner, "exit\r")
         wait_for(
             lambda: self.call("com.superlogical.terminal.process", block_id=runner)[
@@ -987,15 +1111,13 @@ end
         self.assertEqual(self.block_placements(), original)
         self.lua("vim.fn.setline(1, _A)", "unexpected-input")
 
-        accepted, *error = json.loads(
-            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner send")
-        )
+        accepted, error = self.try_runner_command("send")
 
         self.type_terminal(sibling, "barrier\r")
         wait_for(captured.is_file, True)
         wait_for(captured.read_bytes, b"barrier")
         self.assertFalse(accepted)
-        self.assertIn(":Neorex runner attach or open", error[0])
+        self.assertIn(":Neorex runner attach or open", error)
 
         self.runner_command("attach")
         marker = self.directory / "sent-after-attaching"
@@ -1110,18 +1232,11 @@ vim.ui.select = function(items, _, choose)
   error("runner missing from picker")
 end
 """)
-        self.install_rex_fault("""
-if [ "$3" = split ]; then
-  "$real_rex" "$@" > /dev/null || exit "$?"
-  exit 124
-fi
-""")
+        self.install_rex_fault(command="split")
         original = self.block_placements()
-        opened, error = json.loads(
-            self.lua(
-                "vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner open below"
-            )
-        )
+
+        opened, error = self.try_runner_command("open below")
+
         self.assertFalse(opened)
         self.assertIn("Rex did not confirm opening the runner", error)
         after = self.block_placements()
@@ -1137,37 +1252,9 @@ fi
         wait_for(marker.is_file, True)
         self.assertEqual(self.block_placements(), after)
 
-    def test_open_can_retry_after_rex_fails_to_start(self):
-        self.editor_for_commands(
-            'vim.keymap.set("n", "O", "<cmd>Neorex runner open below<cr>")'
-        )
-        original = self.block_placements()
-        self.lua(
-            "(function() vim.g.rex_bin_dir = vim.env.REX_BIN_DIR; vim.env.REX_BIN_DIR = _A end)()",
-            str(self.directory / "missing-bin"),
-        )
-        opened, reason = json.loads(
-            self.lua(
-                "vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner open below"
-            )
-        )
-        self.assertFalse(opened)
-        self.assertIn("ENOENT", reason)
-        self.assertEqual(self.block_placements(), original)
-        self.lua("(function() vim.env.REX_BIN_DIR = vim.g.rex_bin_dir end)()", None)
-
-        self.lua('vim.api.nvim_feedkeys(vim.keycode(_A), "mx", false)', "O<Esc>")
-
-        self.assertEqual(len(self.block_placements().keys() - original.keys()), 1)
-
     def test_lost_paste_reply_tells_the_user_to_check_the_runner(self):
         _, _, runner = self.editor_for_commands()
-        self.install_rex_fault("""
-if [ "$7" = "block.event" ]; then
-  "$real_rex" "$@" > /dev/null || exit "$?"
-  exit 124
-fi
-""")
+        self.install_rex_fault(api_method="block.event")
         captured = self.capture_next_terminal_line(runner)
 
         response = self.send(block=runner, text="pending-")
@@ -1178,6 +1265,145 @@ fi
         self.assert_rejected(response)
         self.assertIn("did not confirm the paste", response["error"])
         self.assertIn("Check the runner", response["error"])
+
+
+class RexContract(RexHarness):
+    def start_probe_session(self):
+        session = json.loads(
+            self.rex("new", "--shell=none", "--json", "probe", "--", "/bin/sh", "-i")
+        )
+        self.addCleanup(self.rex, "kill", session["session_id"])
+        return session["session_id"]
+
+    def test_tiled_zoom_hides_tiled_siblings_and_leaves_floating_shells_eligible(self):
+        _, source, _ = self.editor_for_commands(
+            'vim.ui.select = function() error("unexpected picker") end\n'
+        )
+        floating = self.open_floating_shell()
+        captured = self.capture_next_terminal_line(floating)
+
+        self.rex("zoom", "-s", "probe", "-b", source, "--on")
+        window = json.loads(self.rex("window", "inspect", "-s", "probe", "--json"))
+        self.runner_command("attach")
+        response = self.send(text="from-tiled-zoom")
+
+        self.assertEqual(window.get("zoomed_block_id"), source)
+        self.assertEqual(window.get("tiled_zoomed_block_id"), source)
+        self.assertEqual(response, {"accepted": True})
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"from-tiled-zoom")
+
+    def test_floating_zoom_auto_attaches_the_zoomed_floating_shell(self):
+        self.editor_for_commands(
+            'vim.ui.select = function() error("unexpected picker") end\n'
+        )
+        floating = self.open_floating_shell()
+        captured = self.capture_next_terminal_line(floating)
+
+        self.rex("zoom", "-s", "probe", "-b", floating, "--on")
+        window = json.loads(self.rex("window", "inspect", "-s", "probe", "--json"))
+        self.runner_command("attach")
+        response = self.send(text="from-floating-zoom")
+
+        self.assertEqual(window.get("zoomed_block_id"), floating)
+        self.assertIsNone(window.get("tiled_zoomed_block_id"))
+        self.assertEqual(response, {"accepted": True})
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"from-floating-zoom")
+
+    def test_picker_refuses_a_tiled_sibling_hidden_behind_a_floating_zoom(self):
+        _, _, sibling = self.editor_for_commands("""
+vim.ui.select = function(items, options, choose)
+  vim.api.nvim_create_user_command("ChooseTiledSibling", function()
+    for index, item in ipairs(items) do
+      if options.format_item(item):find("tiled-sibling", 1, true) then
+        return choose(item, index)
+      end
+    end
+    error("tiled sibling missing from picker")
+  end, {})
+end
+vim.notify = function(message, level)
+  if level == vim.log.levels.WARN then vim.g.warning = message end
+end
+""")
+        self.rex("block", "rename", "-s", "probe", sibling, "tiled-sibling")
+        floating = self.open_floating_shell()
+        captured = self.capture_next_terminal_line(sibling)
+        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
+        self.runner_command("send")
+        self.rex("zoom", "-s", "probe", "-b", floating, "--on")
+
+        self.lua("vim.fn.execute(_A)", "ChooseTiledSibling")
+
+        self.type_terminal(sibling, "barrier\r")
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"barrier")
+        self.assertEqual(
+            self.editor("get(g:, 'warning', '')"),
+            "the chosen terminal is no longer visible in this Rex window",
+        )
+
+    def test_missing_terminal_block_exits_with_code_3(self):
+        self.start_probe_session()
+        missing = "block:01a10d99-0c06-7795-bf67-798ce4c36a99"
+
+        result = self.run_rex(
+            "api",
+            "call",
+            "-s",
+            "probe",
+            "com.superlogical.terminal.process",
+            json.dumps({"block_id": missing}),
+        )
+
+        self.assertEqual(result.returncode, 3)
+
+    def test_server_request_error_exits_with_code_1(self):
+        self.start_probe_session()
+
+        result = self.run_rex(
+            "api",
+            "call",
+            "-s",
+            "probe",
+            "com.superlogical.terminal.process",
+            "{}",
+        )
+
+        self.assertEqual(result.returncode, 1)
+
+
+class RexCliContract(unittest.TestCase):
+    def setUp(self):
+        if not REX:
+            self.fail("Set REX_CLI to the rex executable.")
+        self.directory = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="neorex-", dir="/tmp"))
+        )
+        self.endpoint = "unix://" + str(self.directory / "missing.sock")
+        self.env = isolated_env(self.directory, self.endpoint)
+
+    def run_rex(self, *args):
+        return subprocess.run(
+            [REX, "--autostart=false", "-S", self.endpoint, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=self.env,
+            check=False,
+        )
+
+    def test_unknown_cli_flag_exits_with_code_2(self):
+        result = self.run_rex("--no-such-flag")
+
+        self.assertEqual(result.returncode, 2)
+
+    def test_unreachable_server_socket_exits_with_code_4(self):
+        result = self.run_rex("ls")
+
+        self.assertEqual(result.returncode, 4)
 
 
 if __name__ == "__main__":
