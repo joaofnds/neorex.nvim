@@ -136,6 +136,44 @@ local function select_runner(self, block)
 end
 
 ---@param self NeorexRunner
+---@param block string
+---@param on_attach? fun(block: string)
+local function complete_attach(self, block, on_attach)
+  select_runner(self, block)
+  if on_attach then
+    on_attach(block)
+  end
+end
+
+---@param ratio number
+---@param is_before boolean?
+---@return number
+local function orient_ratio(ratio, is_before)
+  if is_before then
+    return ratio
+  end
+
+  return 1 - ratio
+end
+
+---@param self NeorexRunner
+---@param opts { editor: string, block: string, side: NeorexSplitSide }
+---@return boolean?, string?
+local function move_runner(self, opts)
+  local moved, move_err = self._rex:move_block({
+    editor = opts.editor,
+    block = opts.block,
+    side = opts.side,
+    percent = self._percent,
+  })
+  if not moved then
+    return nil, error_message(move_err)
+  end
+
+  return true
+end
+
+---@param self NeorexRunner
 ---@param opts { editor: string, block: string, blocks_cache?: NeorexBlocksCache }
 ---@return NeorexTerminalStatus?, NeorexRexError?
 local function inspect_terminal(self, opts)
@@ -257,9 +295,10 @@ local function submit_text(self, input)
   local block = input.block
   if block == nil then
     block = self._selected
-    if not block then
-      return nil, "attach a Rex terminal first"
-    end
+  end
+
+  if block == nil then
+    return nil, "attach a Rex terminal first"
   end
 
   if not layout.valid_block_id(block) then
@@ -315,15 +354,15 @@ end
 ---@return NeorexSplitBorder?, boolean?, string?
 local function current_border(self, opts)
   local split, is_before, err = self._rex:session_border(opts)
-  if not split then
-    if err and err.kind == "not_found" then
-      return nil, nil, "open the runner in a visible split first"
-    end
-
-    return nil, nil, error_message(err)
+  if split then
+    return split, is_before
   end
 
-  return split, is_before
+  if err and err.kind == "not_found" then
+    return nil, nil, "open the runner in a visible split first"
+  end
+
+  return nil, nil, error_message(err)
 end
 
 ---@return string?, string?
@@ -366,10 +405,7 @@ function Runner:attach(options)
 
   if #choices == 1 then
     self._latest_picker = nil
-    select_runner(self, choices[1].id)
-    if on_attach then
-      on_attach(choices[1].id)
-    end
+    complete_attach(self, choices[1].id, on_attach)
 
     return true
   end
@@ -401,10 +437,7 @@ function Runner:attach(options)
       return
     end
 
-    select_runner(self, choice.id)
-    if on_attach then
-      on_attach(choice.id)
-    end
+    complete_attach(self, choice.id, on_attach)
   end)
 
   return true
@@ -450,17 +483,7 @@ function Runner:open(side)
     end
 
     if status.state == "running" then
-      local moved, move_err = self._rex:move_block({
-        editor = editor,
-        block = block,
-        side = side,
-        percent = self._percent,
-      })
-      if not moved then
-        return nil, error_message(move_err)
-      end
-
-      return true
+      return move_runner(self, { editor = editor, block = block, side = side })
     end
   end
 
@@ -479,17 +502,17 @@ function Runner:open(side)
     percent = self._percent,
     cwd = self._cwd(),
   })
-  if not created then
-    local message = error_message(split_err)
-    if split_err and (split_err.kind == "unconfirmed" or split_err.kind == "invalid_response") then
-      return unconfirmed_open(self, message)
-    end
-
-    return nil, message
+  if created then
+    select_runner(self, created)
+    return true
   end
 
-  select_runner(self, created)
-  return true
+  local message = error_message(split_err)
+  if split_err and (split_err.kind == "unconfirmed" or split_err.kind == "invalid_response") then
+    return unconfirmed_open(self, message)
+  end
+
+  return nil, message
 end
 
 ---@return boolean?, string?
@@ -584,11 +607,7 @@ function Runner:resize()
     return nil, border_err
   end
 
-  local ratio = 1 - split.ratio
-  if is_before then
-    ratio = split.ratio
-  end
-
+  local ratio = orient_ratio(split.ratio, is_before)
   local input = self._ui.input("Runner size (1-99%): ", tostring(math.floor(ratio * 100 + 0.5)))
   if input == "" then
     return true
@@ -604,16 +623,11 @@ function Runner:resize()
     return nil, border_err
   end
 
-  local next_ratio = 1 - size / 100
-  if is_before then
-    next_ratio = size / 100
-  end
-
   local updated_split = {
     direction = split.direction,
     before_block_id = split.before_block_id,
     after_block_id = split.after_block_id,
-    ratio = next_ratio,
+    ratio = orient_ratio(size / 100, is_before),
   }
   local resized, resize_err = self._rex:resize_pane({ editor = editor, split = updated_split })
   if not resized then

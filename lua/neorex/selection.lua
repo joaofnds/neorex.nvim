@@ -1,26 +1,32 @@
 local M = {}
 
-local function characterwise(first, last)
-  local lines
+local function characterwise_lines(first, last)
   if first[2] == last[2] then
-    lines = vim.fn.getregion(first, last)
-  else
-    -- Interior rows are whole lines. Read each endpoint within its own row
-    -- so Neovim resolves partial tabs and virtual spaces in that row.
-    lines = vim.fn.getbufline("%", first[2], last[2])
-    if first[3] <= #lines[1] then
-      local eol = { 0, first[2], vim.v.maxcol, 0 }
-      lines[1] = vim.fn.getregion(first, eol, { exclusive = true })[1]
-    else
-      lines[1] = ""
-    end
-    local start = { 0, last[2], 1, 0 }
-    if vim.o.selection == "exclusive" and vim.deep_equal(start, last) then
-      lines[#lines] = ""
-    else
-      lines[#lines] = vim.fn.getregion(start, last)[1]
-    end
+    return vim.fn.getregion(first, last)
   end
+
+  -- Interior rows are whole lines. Read each endpoint within its own row
+  -- so Neovim resolves partial tabs and virtual spaces in that row.
+  local lines = vim.fn.getbufline("%", first[2], last[2])
+  if first[3] <= #lines[1] then
+    local eol = { 0, first[2], vim.v.maxcol, 0 }
+    lines[1] = vim.fn.getregion(first, eol, { exclusive = true })[1]
+  else
+    lines[1] = ""
+  end
+
+  local start = { 0, last[2], 1, 0 }
+  if vim.o.selection == "exclusive" and vim.deep_equal(start, last) then
+    lines[#lines] = ""
+  else
+    lines[#lines] = vim.fn.getregion(start, last)[1]
+  end
+
+  return lines
+end
+
+local function characterwise(first, last)
+  local lines = characterwise_lines(first, last)
 
   -- A physical end-of-line cell includes the newline when another row follows.
   local includes_end = vim.o.selection == "inclusive" or vim.deep_equal(first, last)
@@ -32,6 +38,7 @@ local function characterwise(first, last)
   then
     table.insert(lines, "")
   end
+
   return lines
 end
 

@@ -218,12 +218,138 @@ local function parse_block_title(raw_label)
   return vim.fn.strtrans(raw_label), true
 end
 
+---@param layer table
+---@param index integer
+---@return table<string, string>?, boolean
+local function parse_layer_paths(layer, index)
+  if layer.state == "minimized" or layer.layout == vim.NIL then
+    return {}, true
+  end
+
+  local base_path, pos_ok = layer_position(layer, index)
+  if not pos_ok or not base_path then
+    return nil, false
+  end
+
+  local paths = {}
+  if not collect_positions(layer.layout, base_path, paths) then
+    return nil, false
+  end
+
+  return paths, true
+end
+
+---@param block table
+---@param paths table<string, string>
+---@return NeorexWindowTerminal?
+local function parse_layer_terminal(block, paths)
+  local path = paths[block.block_id]
+  if path == nil then
+    return nil
+  end
+
+  local title, title_ok = parse_block_title(block.label)
+  if not title_ok or not title then
+    return nil
+  end
+
+  local location = path
+  if location == "" then
+    location = "tiled"
+  end
+
+  return {
+    id = block.block_id,
+    title = title,
+    label = location .. " · " .. title,
+  }
+end
+
+---@param block any
+---@param opts { editor: string, minimized: boolean, zoomed?: string, paths: table<string, string> }
+---@return "skip"|"editor"|"terminal"|"invalid", NeorexWindowTerminal?
+local function classify_layer_block(block, opts)
+  if type(block) ~= "table" then
+    return "invalid"
+  end
+
+  local id = block.block_id
+  if id == vim.NIL then
+    return "skip"
+  end
+
+  if not M.valid_block_id(id) then
+    return "invalid"
+  end
+
+  if M.same_block_id(id, opts.editor) then
+    return "editor"
+  end
+
+  if opts.minimized or block.creator_name ~= "com.superlogical.terminal" then
+    return "skip"
+  end
+
+  if opts.zoomed ~= nil and not M.same_block_id(id, opts.zoomed) then
+    return "skip"
+  end
+
+  local terminal = parse_layer_terminal(block, opts.paths)
+  if not terminal then
+    return "invalid"
+  end
+
+  return "terminal", terminal
+end
+
+---@param layer any
+---@param index integer
+---@param window_zoom NeorexWindowZoom
+---@param editor string
+---@param terminals NeorexWindowTerminal[]
+---@return boolean, boolean
+local function collect_layer_terminals(layer, index, window_zoom, editor, terminals)
+  if type(layer) ~= "table" then
+    return false, false
+  end
+
+  local blocks, blocks_ok = parse_list(layer.blocks)
+  if not blocks_ok or not blocks then
+    return false, false
+  end
+
+  local paths, paths_ok = parse_layer_paths(layer, index)
+  if not paths_ok or not paths then
+    return false, false
+  end
+
+  local contains_editor = false
+  local block_opts = {
+    editor = editor,
+    minimized = layer.state == "minimized",
+    zoomed = visible_zoom_block(window_zoom, layer),
+    paths = paths,
+  }
+  for _, block in ipairs(blocks) do
+    local kind, terminal = classify_layer_block(block, block_opts)
+    if kind == "invalid" then
+      return false, false
+    end
+
+    if kind == "editor" then
+      contains_editor = true
+    elseif kind == "terminal" and terminal then
+      table.insert(terminals, terminal)
+    end
+  end
+
+  return contains_editor, true
+end
+
 ---@param opts { raw_json: string, editor: string }
 ---@return NeorexWindowTerminals?, string?
 function M.parse_window_terminals(opts)
-  local raw_json = opts.raw_json
-  local editor = opts.editor
-  local window, decoded_ok = decode_json(raw_json)
+  local window, decoded_ok = decode_json(opts.raw_json)
   if not decoded_ok or type(window) ~= "table" then
     return nil, "invalid Rex window"
   end
@@ -251,68 +377,13 @@ function M.parse_window_terminals(opts)
   local contains_editor = false
 
   for index, layer in ipairs(layers) do
-    if type(layer) ~= "table" then
+    local found_editor, layer_ok = collect_layer_terminals(layer, index, window_zoom, opts.editor, terminals)
+    if not layer_ok then
       return nil, "invalid Rex window"
     end
 
-    local blocks, blocks_ok = parse_list(layer.blocks)
-    if not blocks_ok or not blocks then
-      return nil, "invalid Rex window"
-    end
-
-    local paths = {}
-    if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
-      local base_path, pos_ok = layer_position(layer, index)
-      if not pos_ok or not base_path then
-        return nil, "invalid Rex window"
-      end
-
-      if not collect_positions(layer.layout, base_path, paths) then
-        return nil, "invalid Rex window"
-      end
-    end
-
-    local zoomed = visible_zoom_block(window_zoom, layer)
-    for _, block in ipairs(blocks) do
-      if type(block) ~= "table" then
-        return nil, "invalid Rex window"
-      end
-
-      local id = block.block_id
-      if id ~= vim.NIL then
-        if not M.valid_block_id(id) then
-          return nil, "invalid Rex window"
-        end
-
-        if M.same_block_id(id, editor) then
-          contains_editor = true
-        elseif
-          layer.state ~= "minimized"
-          and (zoomed == nil or M.same_block_id(id, zoomed))
-          and block.creator_name == "com.superlogical.terminal"
-        then
-          local path = paths[id]
-          if path == nil then
-            return nil, "invalid Rex window"
-          end
-
-          local title, title_ok = parse_block_title(block.label)
-          if not title_ok or not title then
-            return nil, "invalid Rex window"
-          end
-
-          local location = path
-          if location == "" then
-            location = "tiled"
-          end
-
-          table.insert(terminals, {
-            id = id,
-            title = title,
-            label = location .. " · " .. title,
-          })
-        end
-      end
+    if found_editor then
+      contains_editor = true
     end
   end
 
@@ -447,12 +518,101 @@ local function find_split_for(node, block)
   return find_split_for(split.after, block)
 end
 
+---@param split table
+---@param is_before boolean
+---@return NeorexSplitBorder?
+local function build_split_border(split, is_before)
+  if type(split.ratio) ~= "number" or not (split.ratio > 0 and split.ratio < 1) then
+    return nil
+  end
+
+  if split.direction ~= "horizontal" and split.direction ~= "vertical" then
+    return nil
+  end
+
+  local matched_id = split.after.block_id
+  local sibling = split.before
+  if is_before then
+    matched_id = split.before.block_id
+    sibling = split.after
+  end
+
+  local other = first_block(sibling)
+  if not M.valid_block_id(other) or not other then
+    return nil
+  end
+
+  local before_block_id = other
+  local after_block_id = matched_id
+  if is_before then
+    before_block_id = matched_id
+    after_block_id = other
+  end
+
+  return {
+    direction = split.direction,
+    before_block_id = before_block_id,
+    after_block_id = after_block_id,
+    ratio = split.ratio,
+  }
+end
+
+---@param layer any
+---@param block string
+---@return NeorexSplitBorder?, boolean?, "not_found"|"invalid"|nil
+local function find_border_in_layer(layer, block)
+  if type(layer) ~= "table" then
+    return nil, nil, "invalid"
+  end
+
+  if layer.state == "minimized" or layer.layout == vim.NIL then
+    return nil, nil, "not_found"
+  end
+
+  local status, split, is_before = find_split_for(layer.layout, block)
+  if status == "invalid" then
+    return nil, nil, "invalid"
+  end
+
+  if status ~= "found" or not split or is_before == nil then
+    return nil, nil, "not_found"
+  end
+
+  local border = build_split_border(split, is_before)
+  if not border then
+    return nil, nil, "invalid"
+  end
+
+  return border, is_before, nil
+end
+
+---@param window any
+---@param block string
+---@return NeorexSplitBorder?, boolean?, "not_found"|"invalid"|nil
+local function find_border_in_window(window, block)
+  if type(window) ~= "table" then
+    return nil, nil, "invalid"
+  end
+
+  local layers, layers_ok = parse_list(window.layers)
+  if not layers_ok or not layers then
+    return nil, nil, "invalid"
+  end
+
+  for _, layer in ipairs(layers) do
+    local border, is_before, err = find_border_in_layer(layer, block)
+    if err ~= "not_found" then
+      return border, is_before, err
+    end
+  end
+
+  return nil, nil, "not_found"
+end
+
 ---@param opts { raw_json: string, block: string }
 ---@return NeorexSplitBorder?, boolean?, "not_found"|"invalid"|nil
 function M.parse_border(opts)
-  local raw_json = opts.raw_json
-  local block = opts.block
-  local session, decoded_ok = decode_json(raw_json)
+  local session, decoded_ok = decode_json(opts.raw_json)
   if
     not decoded_ok
     or type(session) ~= "table"
@@ -463,64 +623,9 @@ function M.parse_border(opts)
   end
 
   for _, window in ipairs(session.windows) do
-    if type(window) ~= "table" then
-      return nil, nil, "invalid"
-    end
-
-    local layers, layers_ok = parse_list(window.layers)
-    if not layers_ok or not layers then
-      return nil, nil, "invalid"
-    end
-
-    for _, layer in ipairs(layers) do
-      if type(layer) ~= "table" then
-        return nil, nil, "invalid"
-      end
-
-      if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
-        local status, split, is_before = find_split_for(layer.layout, block)
-        if status == "invalid" then
-          return nil, nil, "invalid"
-        end
-
-        if status == "found" and split and is_before ~= nil then
-          local matched_id = split.after.block_id
-          local sibling = split.before
-          if is_before then
-            matched_id = split.before.block_id
-            sibling = split.after
-          end
-
-          local other = first_block(sibling)
-          if not M.valid_block_id(other) or not other then
-            return nil, nil, "invalid"
-          end
-
-          if type(split.ratio) ~= "number" or not (split.ratio > 0 and split.ratio < 1) then
-            return nil, nil, "invalid"
-          end
-
-          if split.direction ~= "horizontal" and split.direction ~= "vertical" then
-            return nil, nil, "invalid"
-          end
-
-          local before_block_id = other
-          local after_block_id = matched_id
-          if is_before then
-            before_block_id = matched_id
-            after_block_id = other
-          end
-
-          return {
-            direction = split.direction,
-            before_block_id = before_block_id,
-            after_block_id = after_block_id,
-            ratio = split.ratio,
-          },
-            is_before,
-            nil
-        end
-      end
+    local border, is_before, err = find_border_in_window(window, opts.block)
+    if err ~= "not_found" then
+      return border, is_before, err
     end
   end
 

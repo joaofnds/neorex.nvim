@@ -22,19 +22,28 @@ Client.__index = Client
 local M = {}
 local default_client
 
+---@type table<integer, NeorexRexErrorKind>
+local exit_kinds = {
+  [2] = "rejected",
+  [3] = "not_found",
+  [4] = "unavailable",
+}
+
 ---@param result table?
 ---@return NeorexRexError?
 local function classify_exit(result)
-  if not result or result.code == 124 then
-    local exit_code
-    if result then
-      exit_code = result.code
-    end
-
+  if not result then
     return {
       kind = "unconfirmed",
       message = "timed out waiting for rex",
-      exit_code = exit_code,
+    }
+  end
+
+  if result.code == 124 then
+    return {
+      kind = "unconfirmed",
+      message = "timed out waiting for rex",
+      exit_code = 124,
     }
   end
 
@@ -61,17 +70,8 @@ local function classify_exit(result)
     detail = "rex exited with code " .. tostring(result.code)
   end
 
-  local kind = "unconfirmed"
-  if result.code == 2 then
-    kind = "rejected"
-  elseif result.code == 3 then
-    kind = "not_found"
-  elseif result.code == 4 then
-    kind = "unavailable"
-  end
-
   return {
-    kind = kind,
+    kind = exit_kinds[result.code] or "unconfirmed",
     message = detail,
     exit_code = result.code,
   }
@@ -255,18 +255,19 @@ function Client:split(opts)
   return block_id
 end
 
+---@type table<NeorexSplitSide, "horizontal"|"vertical">
+local split_directions = {
+  below = "vertical",
+  right = "horizontal",
+}
+
 ---@param opts { editor: string, block: string, side: NeorexSplitSide, percent: integer }
 ---@return boolean?, NeorexRexError?
 function Client:move_block(opts)
-  local direction = "horizontal"
-  if opts.side == "below" then
-    direction = "vertical"
-  end
-
   return api_call(self, opts.editor, "session.move_block", {
     block_id = opts.block,
     anchor_block_id = opts.editor,
-    direction = direction,
+    direction = split_directions[opts.side] or "horizontal",
     side = "after",
     ratio = 1 - opts.percent / 100,
   })
@@ -299,21 +300,21 @@ function Client:session_border(opts)
   end
 
   local split, is_before, parse_err = layout.parse_border({ raw_json = output, block = opts.block })
-  if not split then
-    if parse_err == "not_found" then
-      return nil, nil, {
-        kind = "not_found",
-        message = "block is not in a visible split",
-      }
-    end
+  if split then
+    return split, is_before, nil
+  end
 
+  if parse_err == "not_found" then
     return nil, nil, {
-      kind = "invalid_response",
-      message = "invalid Rex session layout",
+      kind = "not_found",
+      message = "block is not in a visible split",
     }
   end
 
-  return split, is_before, nil
+  return nil, nil, {
+    kind = "invalid_response",
+    message = "invalid Rex session layout",
+  }
 end
 
 ---@param opts { editor: string, split: NeorexSplitBorder }

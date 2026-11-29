@@ -36,16 +36,22 @@ local function focus_back()
 end
 
 local function run_in(block, once)
-  local text = remembered_command
-  if once or not text then
-    text = vim.fn.input(once and "Run once: " or "Runner command: ")
-    if text == "" then
-      return true
-    end
+  if not once and remembered_command then
+    return neorex.send({ block = block, text = remembered_command })
+  end
 
-    if not once then
-      remembered_command = text
-    end
+  local prompt = "Runner command: "
+  if once then
+    prompt = "Run once: "
+  end
+
+  local text = vim.fn.input(prompt)
+  if text == "" then
+    return true
+  end
+
+  if not once then
+    remembered_command = text
   end
 
   return neorex.send({ block = block, text = text })
@@ -79,23 +85,35 @@ local function forget()
   return true
 end
 
-local function send()
+local function current_text()
   local text, err = require("neorex.selection").visual_text()
   if err then
     return nil, err
   end
 
+  if text then
+    return text
+  end
+
+  local line = vim.api.nvim_get_current_line()
+  if line:find("\0", 1, true) then
+    return nil, "line contains a NUL byte"
+  end
+
+  return line
+end
+
+local function send()
+  local text, err = current_text()
   if not text then
-    text = vim.api.nvim_get_current_line()
-    if text:find("\0", 1, true) then
-      return nil, "line contains a NUL byte"
-    end
+    return nil, err
   end
 
   local submit, reason = runner.prepare_send({ text = text })
   if not submit then
     return nil, reason
   end
+
   return with_runner(submit)
 end
 
@@ -209,10 +227,11 @@ function M.complete(lead, line, cursor)
   end
 
   local command = actions[action]
-  if command and command.choices then
-    return matching(command.choices, prefix, preceding)
+  if not command or not command.choices then
+    return {}
   end
-  return {}
+
+  return matching(command.choices, prefix, preceding)
 end
 
 return M

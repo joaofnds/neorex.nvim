@@ -52,6 +52,7 @@ function M.send(input)
   if not submit then
     return nil, err
   end
+
   return submit(input.block)
 end
 
