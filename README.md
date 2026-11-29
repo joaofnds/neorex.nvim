@@ -52,16 +52,18 @@ Outside Rex, movement stays inside Neovim. For macros that cross into Rex, wait 
 
 ## Runner
 
-Use `:Neorex runner attach` to pick a terminal by position and label, or `:Neorex runner open below` to start one. Tab completes actions after `:Neorex runner`.
+Use `:Neorex runner attach` to choose a running terminal in the current Rex window, or `:Neorex runner open below` to start one. Tab completes actions after `:Neorex runner`.
+
+For duplicate labels, the picker also shows the working directory when Rex reports it.
 
 | Command | Behavior |
 | --- | --- |
-| `:Neorex runner attach` | Choose an existing terminal with `vim.ui.select`. Canceling keeps the current runner. |
+| `:Neorex runner attach` | Attach immediately if there’s one eligible terminal. For several, choose by position and label in layout order. Canceling keeps the current runner. |
 | `:Neorex runner open {below\|right}` | Open a terminal beside Neovim or place the current runner there. |
 | `:Neorex runner run` | Pick a runner if needed. Prompt for a command on first use, then repeat it. |
 | `:Neorex runner run once` | Pick a runner if needed and prompt for a one-off. Keep the remembered command. |
 | `:Neorex runner forget` | Clear the remembered command. |
-| `:Neorex runner send` | Send the current line or, from a Visual mapping, the exact selection. |
+| `:Neorex runner send` | Pick a runner if needed and send the current line or exact Visual selection. |
 | `:Neorex runner focus` | Focus the runner pane. |
 | `:Neorex runner hide` | Take the runner out of the layout and keep it running. Use `open` to show it again. |
 | `:Neorex runner close` | Close the runner terminal. |

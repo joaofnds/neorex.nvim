@@ -30,6 +30,8 @@ local function check(name, run)
   vim.env.NEOREX_INTERRUPT = nil
   vim.env.NEOREX_HANG = nil
   vim.env.NEOREX_VIEW = nil
+  vim.env.NEOREX_BLOCKS = nil
+  vim.env.NEOREX_MISSING_TERMINAL = nil
   vim.env.NEOREX_PROCESS = '{"last_exit":null}'
   vim.env.NEOREX_PASTE_ERROR = nil
   vim.env.NEOREX_ENTER_ERROR = nil
@@ -304,12 +306,18 @@ local function seed_runner_window()
   })
 end
 
+local function no_submission()
+  local calls = vim.fn.readfile(vim.env.NEOREX_CALLS)
+  assert(not vim.tbl_contains(calls, "block.event"))
+  assert(not vim.tbl_contains(calls, "send-key"))
+end
+
 local function picker(on_attach)
   seed_runner_window()
   local choose
   set_picker(function(items, opts, on_choice)
     local labels = vim.tbl_map(opts.format_item, items)
-    equal({ "right / bottom · shell", "right / top · shell" }, vim.fn.sort(vim.deepcopy(labels)))
+    equal({ "right / top · shell", "right / bottom · shell" }, labels)
     choose = function(position)
       if position == nil then
         return on_choice(nil, nil)
@@ -321,7 +329,7 @@ local function picker(on_attach)
   end)
   vim.fn.delete(vim.env.NEOREX_CALLS)
   assert(neorex.attach(on_attach))
-  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+  no_submission()
   vim.fn.delete(vim.env.NEOREX_CALLS)
   return assert(choose)
 end
@@ -331,6 +339,36 @@ local function attach_runner()
   recorded_calls(inspect_process(runner))
   vim.fn.delete(vim.env.NEOREX_CALLS)
 end
+
+check("explicit attach selects the only neighboring terminal without a picker", function()
+  local layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } } }
+  vim.env.NEOREX_VIEW = vim.json.encode({
+    layers = { { kind = "tiled", layout = layout, blocks = { terminal(editor), terminal(runner) } } },
+  })
+  set_picker(function()
+    error("explicit attach opened a one-item picker")
+  end)
+
+  vim.cmd("Neorex runner attach")
+
+  recorded_calls({ "window", "inspect", "-s", editor, "--json" }, inspect_process(runner), inspect_process(runner))
+  assert(neorex.send({ text = "pwd" }))
+  pasted(runner, "pwd")
+end)
+
+check("attach skips a terminal removed during discovery", function()
+  seed_runner_window()
+  vim.env.NEOREX_MISSING_TERMINAL = other
+  vim.env.NEOREX_BLOCKS = vim.json.encode({ blocks = { terminal(editor), terminal(runner) } })
+  set_picker(function()
+    error("attach offered a terminal Rex already removed")
+  end)
+
+  vim.cmd("Neorex runner attach")
+
+  assert(neorex.send({ text = "pwd" }))
+  pasted(runner, "pwd")
+end)
 
 check("canceling the picker opened by run leaves the command unsent", function()
   seed_runner_window()
@@ -343,7 +381,7 @@ check("canceling the picker opened by run leaves the command unsent", function()
   assert(choose, "runner picker did not open")(nil, nil)
 
   equal("", vim.v.errmsg)
-  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+  no_submission()
 end)
 
 check("run sends to the terminal chosen after the mapping returns", function()
@@ -356,19 +394,14 @@ check("run sends to the terminal chosen after the mapping returns", function()
   end)
 
   vim.api.nvim_feedkeys(vim.keycode("<Leader>xr"), "mx", false)
-  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+  no_submission()
+  vim.fn.delete(vim.env.NEOREX_CALLS)
 
   assert(choose, "runner picker did not open")
   vim.api.nvim_feedkeys("pwd\r", "n", false)
   choose()
 
-  recorded_calls(
-    { "window", "inspect", "-s", editor, "--json" },
-    inspect_process(runner),
-    inspect_process(runner),
-    paste,
-    enter(runner)
-  )
+  recorded_calls(inspect_process(runner), inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
 end)
 
@@ -385,16 +418,12 @@ check("a one-off uses the chosen runner and leaves the repeat command unset", fu
 
   vim.api.nvim_feedkeys(vim.keycode("<Leader>xR"), "mx", false)
   assert(choose, "runner picker did not open")
+  no_submission()
+  vim.fn.delete(vim.env.NEOREX_CALLS)
   vim.api.nvim_feedkeys("pwd\r", "n", false)
   choose()
 
-  recorded_calls(
-    { "window", "inspect", "-s", editor, "--json" },
-    inspect_process(runner),
-    inspect_process(runner),
-    paste,
-    enter(runner)
-  )
+  recorded_calls(inspect_process(runner), inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
 
   vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "ls\r", "mx", false)
@@ -494,6 +523,22 @@ end)
 check("reports a window containing only the editor", function()
   vim.env.NEOREX_VIEW = vim.json.encode({ layers = { single(terminal(editor)) } })
   equal({ nil, "no other Rex terminals in this window" }, { neorex.attach() })
+
+  local ok, err = pcall(function()
+    vim.cmd("Neorex runner attach")
+  end)
+
+  assert(not ok and tostring(err):find(":Neorex runner open below", 1, true), err)
+end)
+
+check("send suggests opening a runner when all other terminals have exited", function()
+  seed_runner_window()
+  vim.env.NEOREX_PROCESS = '{"last_exit":{"exit_code":0}}'
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
+  assert(vim.v.errmsg:find(":Neorex runner open below", 1, true))
+  no_submission()
 end)
 
 check("discards the fallback active window when the editor is detached", function()
@@ -570,6 +615,34 @@ check("locates same-name floating terminals in the window", function()
   end)
   assert(neorex.attach())
   equal({ "float 1 (right) · shell", "float 2 (left) · shell" }, labels)
+end)
+
+check("includes working directories for duplicate terminal labels", function()
+  seed_runner_window()
+  vim.env.NEOREX_PROCESS = '{"last_exit":null,"foreground":{"cwd":"/work/project"}}'
+  local labels
+  set_picker(function(items, opts)
+    labels = vim.tbl_map(opts.format_item, items)
+  end)
+
+  assert(neorex.attach())
+
+  equal({ "right / top · shell · /work/project", "right / bottom · shell · /work/project" }, labels)
+end)
+
+check("labels a terminal occupying the whole tiled layout when the editor floats", function()
+  local origin, floating = single(terminal(editor)), single(terminal(other))
+  origin.kind, origin.bounds = "floating", { 0, 0, 0.2, 0.2 }
+  floating.kind, floating.bounds = "floating", { 0.6, 0.1, 0.4, 0.8 }
+  vim.env.NEOREX_VIEW = vim.json.encode({ layers = { single(terminal(runner)), origin, floating } })
+  local labels
+  set_picker(function(items, opts)
+    labels = vim.tbl_map(opts.format_item, items)
+  end)
+
+  assert(neorex.attach())
+
+  equal({ "tiled · shell", "float 2 (right) · shell" }, labels)
 end)
 
 check("attaches by position and preserves the selection on cancellation", function()
@@ -651,6 +724,38 @@ check("sends the current line with the documented Normal-mode runner mapping", f
 
   recorded_calls(inspect_process(runner), paste, enter(runner))
   pasted(runner, "pwd")
+end)
+
+check("sends the original visual selection after a delayed runner choice", function()
+  seed_runner_window()
+  local choose
+  set_picker(function(items, _, on_choice)
+    choose = function()
+      on_choice(items[1], 1)
+    end
+  end)
+  vim.api.nvim_set_current_line("make test")
+  vim.cmd.normal({ args = { "0wve" }, bang = true })
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+  no_submission()
+  vim.fn.delete(vim.env.NEOREX_CALLS)
+  vim.cmd.normal({ args = { "\27" }, bang = true })
+  vim.api.nvim_set_current_line("modified buffer")
+  assert(choose, "runner picker did not open")()
+
+  recorded_calls(inspect_process(other), inspect_process(other), paste, enter(other))
+  pasted(other, "test")
+end)
+
+check("rejects invalid UTF-8 before asking for a runner", function()
+  seed_runner_window()
+  vim.api.nvim_set_current_line(string.char(255))
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
+  equal("Neorex: expected UTF-8 text", vim.v.errmsg)
+  no_cli()
 end)
 
 check("the documented run mapping remembers a command until forgotten", function()
@@ -889,6 +994,13 @@ check("rejects a terminal response missing its exit state", function()
   vim.env.NEOREX_PROCESS = "{}"
   equal({ nil, "invalid Rex terminal process" }, { neorex.send({ block = runner, text = "pwd" }) })
   recorded_calls(inspect_process(runner))
+end)
+
+check("rejects a malformed terminal exit state", function()
+  vim.env.NEOREX_PROCESS = '{"last_exit":false}'
+
+  equal({ nil, "invalid Rex terminal process" }, { neorex.send({ block = runner, text = "pwd" }) })
+  no_submission()
 end)
 
 check("refuses an exited terminal before pasting", function()

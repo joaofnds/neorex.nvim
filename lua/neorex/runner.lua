@@ -2,39 +2,35 @@ local rex = require("neorex.rex")
 
 local M = {}
 local selected
+local latest_picker
 local selection_revision = 0
 local open_unconfirmed = false
 local percent = 50
 local block_id = ("^block:xxxxxxxx%-xxxx%-xxxx%-xxxx%-xxxxxxxxxxxx$"):gsub("x", "%%x")
 
-function M.terminal_error(terminal)
+local function terminal_status(terminal)
   local target = vim.json.encode({ block_id = terminal.block })
   local output, err = rex.run({ "api", "call", "-s", terminal.source, "com.superlogical.terminal.process", target })
   if not output then
-    return err
+    return nil, err
   end
 
   local ok, process = pcall(vim.json.decode, output)
-  if not ok or type(process) ~= "table" or process.last_exit == nil then
-    return "invalid Rex terminal process"
+  local exit = ok and type(process) == "table" and process.last_exit
+  if exit == vim.NIL then
+    return process
   end
-
-  if process.last_exit ~= vim.NIL then
-    return "the Rex terminal's program has exited"
+  if type(exit) == "table" and type(exit.exit_code) == "number" and exit.exit_code % 1 == 0 then
+    return process, "the Rex terminal's program has exited"
   end
-
-  return nil
+  return nil, "invalid Rex terminal process"
 end
 
-function M.valid_id(value)
+local function valid_block_id(value)
   return type(value) == "string" and value:match(block_id) ~= nil
 end
 
-function M.selected()
-  return selected, selection_revision
-end
-
-function M.select(block)
+local function select_runner(block)
   selected = block
   selection_revision = selection_revision + 1
   open_unconfirmed = false
@@ -50,6 +46,78 @@ function M.target()
   end
 
   return selected
+end
+
+local function positions(node, path, result)
+  if node.block_id and node.block_id ~= vim.NIL then
+    assert(valid_block_id(node.block_id))
+    result[node.block_id] = path
+    return
+  end
+
+  local split = node.split
+  assert(type(split.direction) == "string")
+  local vertical = split.direction == "vertical"
+  local prefix = path == "" and "" or path .. " / "
+  positions(split.before, prefix .. (vertical and "top" or "left"), result)
+  positions(split.after, prefix .. (vertical and "bottom" or "right"), result)
+end
+
+local function band(center, low, high)
+  if center < 1 / 3 then
+    return low
+  elseif center > 2 / 3 then
+    return high
+  end
+
+  return ""
+end
+
+local function layer_position(layer, index)
+  if layer.kind == "tiled" then
+    return ""
+  end
+
+  local x, y, w, h = unpack(layer.bounds)
+  local side = band(x + w / 2, "left", "right")
+  local height = band(y + h / 2, "top", "bottom")
+  local location = vim.trim(height .. " " .. side)
+  return ("float %d (%s)"):format(index - 1, location == "" and "center" or location)
+end
+
+local function array(value)
+  if value == vim.NIL then
+    return {}
+  end
+
+  assert(vim.islist(value))
+  return value
+end
+
+local function terminals(output, editor)
+  local window = vim.json.decode(output)
+  local choices = {}
+  local contains_editor = false
+  for i, layer in ipairs(array(window.layers)) do
+    local paths = {}
+    if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
+      positions(layer.layout, layer_position(layer, i), paths)
+    end
+
+    for _, block in ipairs(array(layer.blocks)) do
+      local id = block.block_id
+      if id == editor then
+        contains_editor = true
+      elseif layer.state ~= "minimized" and id ~= vim.NIL and block.creator_name == "com.superlogical.terminal" then
+        local path = assert(paths[id])
+        local title = vim.fn.strtrans(block.label or "terminal")
+        table.insert(choices, { id = id, title = title, label = (path == "" and "tiled" or path) .. " · " .. title })
+      end
+    end
+  end
+
+  -- Rex resolves a detached editor's default window to the session's active one.
+  return choices, contains_editor
 end
 
 local function block_exists(editor, id)
@@ -68,7 +136,7 @@ local function block_exists(editor, id)
   end
 
   for _, block in ipairs(result.blocks) do
-    if type(block) ~= "table" or not M.valid_id(block.block_id) then
+    if type(block) ~= "table" or not valid_block_id(block.block_id) then
       return nil, "invalid Rex block list"
     end
 
@@ -78,6 +146,173 @@ local function block_exists(editor, id)
   end
 
   return false
+end
+
+local function running_terminals(choices, editor)
+  local running = {}
+  local titles = {}
+  for _, choice in ipairs(choices) do
+    local process, reason = terminal_status({ source = editor, block = choice.id })
+    if not process and block_exists(editor, choice.id) ~= false then
+      return nil, reason
+    end
+    if process and not reason then
+      local foreground = process.foreground
+      if type(foreground) == "table" and type(foreground.cwd) == "string" and foreground.cwd ~= "" then
+        choice.cwd = vim.fn.strtrans(foreground.cwd)
+      end
+      titles[choice.title] = (titles[choice.title] or 0) + 1
+      table.insert(running, choice)
+    end
+  end
+
+  for _, choice in ipairs(running) do
+    if titles[choice.title] > 1 and choice.cwd then
+      choice.label = choice.label .. " · " .. choice.cwd
+    end
+  end
+  return running
+end
+
+---@param options { select_single?: boolean, suggest_open?: boolean, on_attach?: fun(block: string) }
+function M.attach(options)
+  local on_attach = options.on_attach
+  if on_attach ~= nil and type(on_attach) ~= "function" then
+    return nil, "expected an attachment callback"
+  end
+
+  if not rex.inside() then
+    return nil, "Neovim is outside Rex"
+  end
+
+  local editor = vim.env.REX_BLOCK
+  local output, err = rex.run({ "window", "inspect", "-s", editor, "--json" })
+  if not output then
+    return nil, err
+  end
+
+  local ok, candidates, contains_editor = pcall(terminals, output, editor)
+  if not ok then
+    return nil, "invalid Rex window"
+  end
+
+  if not contains_editor then
+    return nil, "no other Rex terminals in this window"
+  end
+
+  local choices, inspect_err = running_terminals(candidates, editor)
+  if not choices then
+    return nil, inspect_err
+  end
+  if #choices == 0 then
+    local reason = "no other Rex terminals in this window"
+    if options.suggest_open then
+      reason = reason .. "\nOpen one with :Neorex runner open below."
+    end
+    return nil, reason
+  end
+
+  local function attach_terminal(block)
+    local _, reason = terminal_status({ source = editor, block = block })
+    if reason then
+      return nil, reason
+    end
+
+    select_runner(block)
+    if on_attach then
+      on_attach(block)
+    end
+    return true
+  end
+
+  if options.select_single and #choices == 1 then
+    latest_picker = nil
+    return attach_terminal(choices[1].id)
+  end
+
+  local picker_revision = selection_revision
+  latest_picker = choices
+  vim.ui.select(choices, {
+    prompt = "Attach Rex terminal:",
+    format_item = function(choice)
+      return choice.label
+    end,
+  }, function(choice)
+    if latest_picker ~= choices then
+      return
+    end
+
+    latest_picker = nil
+    if not choice or selection_revision ~= picker_revision then
+      return
+    end
+
+    local _, reason = attach_terminal(choice.id)
+    if reason then
+      vim.notify(reason, vim.log.levels.WARN)
+    end
+  end)
+  return true
+end
+
+local function submit_text(input)
+  local block, source, text = input.block, input.source, input.text
+  if block == nil then
+    block = selected
+    if not block then
+      return nil, "attach a Rex terminal first"
+    end
+  end
+
+  if not valid_block_id(block) then
+    return nil, "expected a full Rex block ID"
+  end
+
+  if block:lower() == source:lower() then
+    return nil, "choose a terminal other than the editor"
+  end
+
+  local _, err = terminal_status({ source = source, block = block })
+  if err then
+    if block == selected then
+      err = err .. "\nChoose another runner with :Neorex runner attach or open."
+    end
+    return nil, err
+  end
+
+  local payload = vim.json.encode({ block_id = block, event = { type = "paste", payload = { text = text } } })
+  local pasted, paste_err = rex.request({ "api", "call", "-s", source, "block.event", "-" }, payload)
+  if not pasted then
+    return nil, paste_err
+  end
+
+  local submitted, submit_err = rex.request({ "send-key", "-s", source, "-b", block, "enter" })
+  if not submitted then
+    return nil, "Rex accepted the paste but did not confirm Enter: " .. tostring(submit_err)
+  end
+
+  return true
+end
+
+function M.prepare_send(input)
+  if not rex.inside() then
+    return nil, "Neovim is outside Rex"
+  end
+
+  if type(input) ~= "table" or type(input.text) ~= "string" then
+    return nil, "expected a table with text"
+  end
+
+  local lpeg = vim.lpeg
+  local scalar = lpeg.utfR(0, 0xD7FF) + lpeg.utfR(0xE000, 0x10FFFF)
+  if not (scalar ^ 0 * -lpeg.P(1)):match(input.text) then
+    return nil, "expected UTF-8 text"
+  end
+
+  local text, source = input.text, vim.env.REX_BLOCK
+  return function(block)
+    return submit_text({ block = block, source = source, text = text })
+  end
 end
 
 local function unconfirmed_open(reason)
@@ -138,12 +373,12 @@ function M.open(side)
     not ok
     or type(created) ~= "table"
     or not vim.islist(created.block_ids)
-    or not M.valid_id(created.block_ids[1])
+    or not valid_block_id(created.block_ids[1])
   then
     return unconfirmed_open("invalid split result")
   end
 
-  M.select(created.block_ids[1])
+  select_runner(created.block_ids[1])
   return true
 end
 
@@ -173,7 +408,7 @@ function M.close()
 
   local closed, reason = rex.request({ "block", "close", "-s", vim.env.REX_BLOCK, block })
   if closed and selected == block then
-    M.select(nil)
+    select_runner(nil)
   end
 
   return closed, reason
@@ -222,7 +457,7 @@ local function border(session, block)
         local split, before = split_for(layer.layout, block)
         if split then
           local other = first_block(before and split.after or split.before)
-          assert(M.valid_id(other))
+          assert(valid_block_id(other))
           assert(split.ratio > 0 and split.ratio < 1)
           assert(split.direction == "horizontal" or split.direction == "vertical")
           return {

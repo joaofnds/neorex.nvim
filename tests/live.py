@@ -646,6 +646,12 @@ class CommandWorkflows(RexHarness):
     def editor_for_commands(self, config=""):
         return self.editor_and_shell('vim.cmd.runtime("plugin/neorex.lua")\n' + config)
 
+    def editor_with_mappings(self):
+        return self.editor_for_commands("""
+vim.g.mapleader = " "
+dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
+""")
+
     def runner_command(self, action):
         return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
 
@@ -684,10 +690,7 @@ class CommandWorkflows(RexHarness):
         )
 
     def test_run_with_no_runner_opens_the_picker_and_runs_in_the_chosen_terminal(self):
-        _, source, _ = self.editor_for_commands("""
-vim.g.mapleader = " "
-dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
-""")
+        _, source, _ = self.editor_with_mappings()
         marker = self.directory / "first-run"
 
         self.press_terminal(source, "space", "x", "r")
@@ -700,11 +703,34 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
 
+    def test_send_with_no_runner_picks_a_terminal_and_keeps_editor_focus(self):
+        _, source, _ = self.editor_with_mappings()
+        marker = self.directory / "sent-line"
+        self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
+
+        self.press_terminal(source, "space", "x", "l")
+        wait_for(lambda: "Attach Rex terminal:" in self.terminal_screen(source), True)
+        self.press_terminal(source, "1", "enter")
+
+        wait_for(marker.is_file, True)
+        self.assertEqual(self.focus(), source)
+
+    def test_explicit_attach_skips_a_terminal_whose_program_exited(self):
+        _, source, _ = self.editor_with_mappings()
+        self.exited_terminal_next_to(source)
+        self.rex("focus", "-s", "probe", source)
+        self.assertEqual(self.focus(), source)
+        marker = self.directory / "sent-after-attach"
+        self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
+
+        self.press_terminal(source, "space", "x", "a")
+        self.press_terminal(source, "space", "x", "l")
+
+        wait_for(marker.is_file, True)
+        self.assertEqual(self.focus(), source)
+
     def test_a_one_off_preserves_the_remembered_command(self):
-        _, source, _ = self.editor_for_commands("""
-vim.g.mapleader = " "
-dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
-""")
+        _, source, _ = self.editor_with_mappings()
         output = self.directory / "commands"
         destination = shlex.quote(str(output))
         self.runner_command("open below")
@@ -734,8 +760,15 @@ vim.ui.select = function(items, _, choose)
   end, {})
 end
 """)
+        (neighbor,) = self.call(
+            "session.new_split",
+            anchor_id=sibling,
+            direction="vertical",
+            side="after",
+            layout={"block": {"flavor": "com.superlogical.terminal.shell"}},
+        )["block_ids"]
         original = self.block_placements()
-        self.assertEqual(set(original), {source, sibling})
+        self.assertEqual(set(original), {source, sibling, neighbor})
         self.runner_command("attach")
         self.runner_command("open below")
         (runner,) = self.block_placements().keys() - original.keys()

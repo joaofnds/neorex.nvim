@@ -28,7 +28,14 @@ fi
 if { [ "$1" = "window" ] && [ "$2" = "inspect" ]; } || [ "$5" = "session.view" ]; then
   printf '%s' "$NEOREX_VIEW"
 fi
+if [ "$5" = "session.list_blocks" ]; then
+  printf '%s' "$NEOREX_BLOCKS"
+fi
 if [ "$5" = "com.superlogical.terminal.process" ]; then
+  if [ "$6" = "{\"block_id\":\"$NEOREX_MISSING_TERMINAL\"}" ]; then
+    printf '%s\n' 'block no longer exists' >&2
+    exit 1
+  fi
   printf '%s' "$NEOREX_PROCESS"
 fi
 if [ "$1" = "send-key" ] && [ -n "$NEOREX_ENTER_ERROR" ]; then

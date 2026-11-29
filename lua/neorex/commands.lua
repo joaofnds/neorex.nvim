@@ -43,18 +43,27 @@ local function run_in(block, once)
   return neorex.send({ block = block, text = text })
 end
 
-local function run(mode)
-  local once = mode == "once"
+local function with_runner(action)
   local block = runner.target()
   if block then
-    return run_in(block, once)
+    return action(block)
   end
 
-  return neorex.attach(function(chosen)
-    local _, err = run_in(chosen, once)
-    if err then
-      report(err)
-    end
+  return runner.attach({
+    select_single = false,
+    suggest_open = true,
+    on_attach = function(chosen)
+      local _, err = action(chosen)
+      if err then
+        report(err)
+      end
+    end,
+  })
+end
+
+local function run(mode)
+  return with_runner(function(block)
+    return run_in(block, mode == "once")
   end)
 end
 
@@ -64,17 +73,23 @@ local function forget()
 end
 
 local function send()
-  local mode = vim.fn.mode()
-  if mode == "v" or mode == "V" or mode == "\22" then
-    return neorex.send_selection()
+  local text, err = require("neorex.selection").visual_text()
+  if err then
+    return nil, err
   end
 
-  local line = vim.api.nvim_get_current_line()
-  if line:find("\0", 1, true) then
-    return nil, "line contains a NUL byte"
+  if not text then
+    text = vim.api.nvim_get_current_line()
+    if text:find("\0", 1, true) then
+      return nil, "line contains a NUL byte"
+    end
   end
 
-  return neorex.send({ text = line })
+  local submit, reason = runner.prepare_send({ text = text })
+  if not submit then
+    return nil, reason
+  end
+  return with_runner(submit)
 end
 
 local branches = {
@@ -102,7 +117,11 @@ local branches = {
     },
   },
   runner = {
-    attach = { run = neorex.attach },
+    attach = {
+      run = function()
+        return runner.attach({ select_single = true, suggest_open = true })
+      end,
+    },
     close = { run = runner.close },
     focus = { run = runner.focus },
     forget = { run = forget },
