@@ -12,9 +12,9 @@ Add this to your `init.lua` to install with Neovim's package manager.
 vim.pack.add({ "https://github.com/joaofnds/neorex.nvim" })
 ```
 
-Use `:Neorex` directly or bind its commands with `vim.keymap.set`, using the keys below as a guide.
+Use `:Neorex` directly or bind its commands with `vim.keymap.set`.
 
-For lazy.nvim, bind the commands you use.
+The lazy.nvim example maps every command. Runner keys share the `<leader>x` prefix.
 
 ```lua
 return {
@@ -30,10 +30,17 @@ return {
     { "<leader>xa", "<cmd>Neorex runner attach<cr>", desc = "Pick Rex runner" },
     { "<leader>x-", "<cmd>Neorex runner open below<cr>", desc = "Open runner below" },
     { "<leader>x=", "<cmd>Neorex runner open right<cr>", desc = "Open runner right" },
+    { "<leader>xg", "<cmd>Neorex runner focus<cr>", desc = "Focus Rex runner" },
+    { "<leader>xs", "<cmd>Neorex runner resize<cr>", desc = "Resize Rex runner" },
+    { "<leader>xh", "<cmd>Neorex runner hide<cr>", desc = "Hide Rex runner" },
+    { "<leader>xq", "<cmd>Neorex runner close<cr>", desc = "Close Rex runner" },
+
     { "<leader>xr", "<cmd>Neorex runner run<cr>", desc = "Run command in Rex" },
     { "<leader>xR", "<cmd>Neorex runner run once<cr>", desc = "Run a one-off command in Rex" },
-    { "<leader>xc", "<cmd>Neorex runner clear<cr>", desc = "Clear Rex runner screen" },
+    { "<leader>xf", "<cmd>Neorex runner forget<cr>", desc = "Forget Rex runner command" },
     { "<leader>xl", "<cmd>Neorex runner send<cr>", mode = { "n", "x" }, desc = "Send to Rex" },
+    { "<leader>xc", "<cmd>Neorex runner clear<cr>", desc = "Clear Rex runner screen" },
+    { "<leader>xi", "<cmd>Neorex runner interrupt<cr>", desc = "Interrupt Rex runner" },
   },
 }
 ```

@@ -776,7 +776,7 @@ check("the documented run mapping remembers a command until forgotten", function
   vim.api.nvim_feedkeys(run .. "\27", "mx", false)
   pasted(runner, "pwd")
 
-  vim.cmd("Neorex runner forget")
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xf"), "mx", false)
   vim.api.nvim_feedkeys(run .. "ls\r", "mx", false)
   pasted(runner, "ls")
 end)
