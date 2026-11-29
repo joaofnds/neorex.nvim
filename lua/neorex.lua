@@ -22,11 +22,19 @@ function M.navigate(direction)
     return true
   end
 
-  if not rex.inside() then
+  local client = rex.default()
+  local editor = client:editor_block()
+  if not editor then
     return false
   end
 
-  return rex.request({ "focus", "-s", vim.env.REX_BLOCK, direction })
+  local focused, err = client:focus_direction({ editor = editor, direction = direction })
+  if not focused then
+    assert(err ~= nil)
+    return nil, err.message
+  end
+
+  return true
 end
 
 ---@param on_attach? fun(block: string)

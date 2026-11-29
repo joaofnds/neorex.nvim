@@ -20,11 +20,19 @@ local function focus_back()
     return true
   end
 
-  if not rex.inside() then
+  local client = rex.default()
+  local editor = client:editor_block()
+  if not editor then
     return false
   end
 
-  return rex.call("focus_history.reverse")
+  local reversed, err = client:focus_previous(editor)
+  if not reversed then
+    assert(err ~= nil)
+    return nil, err.message
+  end
+
+  return true
 end
 
 local function run_in(block, once)

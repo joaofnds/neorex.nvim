@@ -38,6 +38,13 @@ function M.valid_block_id(value)
   return type(value) == "string" and value:match(block_id_pattern) ~= nil
 end
 
+---@param a string?
+---@param b string?
+---@return boolean
+function M.same_block_id(a, b)
+  return type(a) == "string" and type(b) == "string" and a:lower() == b:lower()
+end
+
 ---@param raw_json any
 ---@return any?, boolean
 local function decode_json(raw_json)
@@ -211,13 +218,6 @@ local function parse_block_title(raw_label)
   return vim.fn.strtrans(raw_label), true
 end
 
----@param a string?
----@param b string?
----@return boolean
-local function same_block_id(a, b)
-  return type(a) == "string" and type(b) == "string" and a:lower() == b:lower()
-end
-
 ---@param opts { raw_json: string, editor: string }
 ---@return NeorexWindowTerminals?, string?
 function M.parse_window_terminals(opts)
@@ -284,11 +284,11 @@ function M.parse_window_terminals(opts)
           return nil, "invalid Rex window"
         end
 
-        if same_block_id(id, editor) then
+        if M.same_block_id(id, editor) then
           contains_editor = true
         elseif
           layer.state ~= "minimized"
-          and (zoomed == nil or same_block_id(id, zoomed))
+          and (zoomed == nil or M.same_block_id(id, zoomed))
           and block.creator_name == "com.superlogical.terminal"
         then
           local path = paths[id]
@@ -431,11 +431,11 @@ local function find_split_for(node, block)
     return "invalid"
   end
 
-  if M.valid_block_id(split.before.block_id) and same_block_id(split.before.block_id, block) then
+  if M.valid_block_id(split.before.block_id) and M.same_block_id(split.before.block_id, block) then
     return "found", split, true
   end
 
-  if M.valid_block_id(split.after.block_id) and same_block_id(split.after.block_id, block) then
+  if M.valid_block_id(split.after.block_id) and M.same_block_id(split.after.block_id, block) then
     return "found", split, false
   end
 

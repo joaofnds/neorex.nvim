@@ -65,6 +65,34 @@ return function(suite)
     end)
   end)
 
+  root.describe("same_block_id", function(s)
+    s.test("matches identical block IDs case-insensitively", function()
+      local layout = require("neorex.layout")
+
+      suite.equal(true, layout.same_block_id(editor, "block:" .. editor:sub(7):upper()))
+    end)
+
+    s.test("rejects distinct block IDs", function()
+      local layout = require("neorex.layout")
+
+      suite.equal(false, layout.same_block_id(editor, runner))
+    end)
+
+    s.when("either argument is nil", function(w)
+      w.test("returns false when the first argument is nil", function()
+        local layout = require("neorex.layout")
+
+        suite.equal(false, layout.same_block_id(nil, editor))
+      end)
+
+      w.test("returns false when the second argument is nil", function()
+        local layout = require("neorex.layout")
+
+        suite.equal(false, layout.same_block_id(editor, nil))
+      end)
+    end)
+  end)
+
   root.describe("parse_window_terminals", function(s)
     s.test("parses nested tiled splits and excludes editor, non-terminals, and minimized layers", function()
       local layout = require("neorex.layout")

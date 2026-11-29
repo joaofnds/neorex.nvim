@@ -82,49 +82,58 @@ return function(suite)
   local root = suite.scope("neorex.rex")
 
   root.describe("environment", function(s)
-    s.test("reports inside when both REX_BLOCK and REX_SERVER are non-empty", function()
-      local fake = new_fake_system()
-      local client = client_with(fake, { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" })
+    s.describe("inside", function(d)
+      d.test("reports inside when both REX_BLOCK and REX_SERVER are non-empty", function()
+        local fake = new_fake_system()
+        local client = client_with(fake, { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" })
 
-      suite.equal(true, client:inside())
+        suite.equal(true, client:inside())
+      end)
+
+      d.when("REX_BLOCK or REX_SERVER is missing or empty", function(w)
+        local cases = {
+          { name = "reports outside with empty REX_BLOCK", env = { REX_BLOCK = "", REX_SERVER = "unix:/rex.sock" } },
+          { name = "reports outside with empty REX_SERVER", env = { REX_BLOCK = editor, REX_SERVER = "" } },
+          { name = "reports outside with both unset", env = {} },
+        }
+
+        for _, case in ipairs(cases) do
+          w.test(case.name, function()
+            local fake = new_fake_system()
+            local client = client_with(fake, case.env)
+
+            suite.equal(false, client:inside())
+          end)
+        end
+      end)
     end)
 
-    s.when("REX_BLOCK or REX_SERVER is missing or empty", function(w)
-      local cases = {
-        { name = "reports outside with empty REX_BLOCK", env = { REX_BLOCK = "", REX_SERVER = "unix:/rex.sock" } },
-        { name = "reports outside with empty REX_SERVER", env = { REX_BLOCK = editor, REX_SERVER = "" } },
-        { name = "reports outside with both unset", env = {} },
-      }
+    s.describe("editor_block", function(d)
+      d.test("returns REX_BLOCK when both REX_BLOCK and REX_SERVER are non-empty", function()
+        local fake = new_fake_system()
+        local client = client_with(fake, { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" })
 
-      for _, case in ipairs(cases) do
-        w.test(case.name, function()
-          local fake = new_fake_system()
-          local client = client_with(fake, case.env)
+        suite.equal(editor, client:editor_block())
+      end)
 
-          suite.equal(false, client:inside())
-        end)
-      end
-    end)
+      d.when("REX_BLOCK or REX_SERVER is missing or empty", function(w)
+        local cases = {
+          { name = "returns nil for empty REX_BLOCK", env = { REX_BLOCK = "", REX_SERVER = "unix:/rex.sock" } },
+          { name = "returns nil for missing REX_BLOCK", env = { REX_SERVER = "unix:/rex.sock" } },
+          { name = "returns nil for empty REX_SERVER", env = { REX_BLOCK = editor, REX_SERVER = "" } },
+          { name = "returns nil for missing REX_SERVER", env = { REX_BLOCK = editor } },
+          { name = "returns nil when both are unset", env = {} },
+        }
 
-    s.test("returns editor_block when REX_BLOCK is non-empty", function()
-      local fake = new_fake_system()
-      local client = client_with(fake, { REX_BLOCK = editor, REX_SERVER = "unix:/rex.sock" })
+        for _, case in ipairs(cases) do
+          w.test(case.name, function()
+            local fake = new_fake_system()
+            local client = client_with(fake, case.env)
 
-      suite.equal(editor, client:editor_block())
-    end)
-
-    s.when("REX_BLOCK is empty or absent", function(w)
-      for _, case in ipairs({
-        { name = "returns nil for empty REX_BLOCK", env = { REX_BLOCK = "" } },
-        { name = "returns nil for missing REX_BLOCK", env = {} },
-      }) do
-        w.test(case.name, function()
-          local fake = new_fake_system()
-          local client = client_with(fake, case.env)
-
-          suite.equal(nil, client:editor_block())
-        end)
-      end
+            suite.equal(nil, client:editor_block())
+          end)
+        end
+      end)
     end)
   end)
 
@@ -706,31 +715,6 @@ return function(suite)
       local rex = require("neorex.rex")
 
       assert(rex.default() == rex.default())
-    end)
-  end)
-
-  root.describe("run", function(s)
-    s.test("maps a non-zero exit to unconfirmed", function()
-      local rex = require("neorex.rex")
-      vim.env.NEOREX_REX_EXIT_CODE = "3"
-      vim.env.NEOREX_REX_ERROR = "block missing"
-
-      local exit_out, exit_err, exit_failure = rex.run({ "focus", "-s", editor, "left" })
-
-      suite.equal(nil, exit_out)
-      suite.equal("block missing", exit_err)
-      suite.equal("unconfirmed", exit_failure)
-    end)
-
-    s.test("maps a spawn failure to not_started", function()
-      local rex = require("neorex.rex")
-      vim.env.REX_BIN_DIR = vim.fn.tempname()
-
-      local spawn_out, spawn_err, spawn_failure = rex.run({ "focus", "-s", editor, "left" })
-
-      suite.equal(nil, spawn_out)
-      assert(type(spawn_err) == "string" and spawn_err ~= "")
-      suite.equal("not_started", spawn_failure)
     end)
   end)
 

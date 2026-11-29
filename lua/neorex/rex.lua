@@ -13,7 +13,7 @@ local layout = require("neorex.layout")
 ---@field env? table
 ---@field system? fun(cmd: string[], opts?: table): table
 
----@class NeorexRexClient
+---@class NeorexRexClient : NeorexRunnerRex
 ---@field private _env table
 ---@field private _system fun(cmd: string[], opts?: table): table
 local Client = {}
@@ -111,12 +111,11 @@ end
 
 ---@return string?
 function Client:editor_block()
-  local block = self._env.REX_BLOCK
-  if block == nil or block == "" then
+  if not self:inside() then
     return nil
   end
 
-  return block
+  return self._env.REX_BLOCK
 end
 
 ---@param args string[]
@@ -360,60 +359,6 @@ function M.default()
   end
 
   return default_client
-end
-
----@return boolean
-function M.inside()
-  return M.default():inside()
-end
-
----@param args string[]
----@param stdin? string
----@return string? output
----@return string? error
----@return "not_started"|"unconfirmed"|nil failure
-function M.run(args, stdin)
-  local output, err = M.default():exec(args, stdin)
-  if not output then
-    local message = ""
-    local failure = "unconfirmed"
-    if err then
-      message = err.message
-      if err.kind == "not_started" then
-        failure = "not_started"
-      end
-    end
-
-    return nil, message, failure
-  end
-
-  return output
-end
-
----@param args string[]
----@param stdin? string
----@return boolean? ok
----@return string? error
-function M.request(args, stdin)
-  local output, err = M.run(args, stdin)
-  if not output then
-    return nil, err
-  end
-
-  return true
-end
-
----@param method string
----@param args? table
----@return boolean? ok
----@return string? error
-function M.call(method, args)
-  local command = { "api", "call", "-s", vim.env.REX_BLOCK, method }
-  if args then
-    table.insert(command, vim.json.encode(args))
-  end
-
-  return M.request(command)
 end
 
 return M

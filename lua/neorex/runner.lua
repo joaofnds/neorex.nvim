@@ -1,357 +1,421 @@
+local layout = require("neorex.layout")
 local rex = require("neorex.rex")
 
+---@class NeorexRunnerRex
+---@field editor_block fun(self: NeorexRunnerRex): string?
+---@field window_terminals fun(self: NeorexRunnerRex, editor: string): NeorexWindowTerminals?, NeorexRexError?
+---@field terminal_process fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): NeorexTerminalProcess?, NeorexRexError?
+---@field list_blocks fun(self: NeorexRunnerRex, editor: string): table<string, true>?, NeorexRexError?
+---@field paste fun(self: NeorexRunnerRex, opts: { editor: string, block: string, text: string }): boolean?, NeorexRexError?
+---@field send_key fun(self: NeorexRunnerRex, opts: { editor: string, block: string, key: string }): boolean?, NeorexRexError?
+---@field split fun(self: NeorexRunnerRex, opts: { editor: string, side: NeorexSplitSide, percent: integer, cwd: string }): string?, NeorexRexError?
+---@field move_block fun(self: NeorexRunnerRex, opts: { editor: string, block: string, side: NeorexSplitSide, percent: integer }): boolean?, NeorexRexError?
+---@field clear_terminal fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): boolean?, NeorexRexError?
+---@field detach_block fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): boolean?, NeorexRexError?
+---@field close_block fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): boolean?, NeorexRexError?
+---@field session_border fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): NeorexSplitBorder?, boolean?, NeorexRexError?
+---@field resize_pane fun(self: NeorexRunnerRex, opts: { editor: string, split: NeorexSplitBorder }): boolean?, NeorexRexError?
+---@field focus_block fun(self: NeorexRunnerRex, opts: { editor: string, block: string }): boolean?, NeorexRexError?
+
+---@class NeorexRunnerUI
+---@field select fun(items: any[], opts: table, on_choice: fun(item: any?, idx: integer?))
+---@field confirm fun(msg: string, choices: string, default: integer): integer
+---@field input fun(prompt: string, default: string): string
+---@field notify fun(msg: string, level?: integer)
+
+---@class NeorexRunnerDeps
+---@field rex? NeorexRunnerRex
+---@field ui? NeorexRunnerUI
+---@field cwd? fun(): string
+
+---@class NeorexAttachOptions
+---@field suggest_open? boolean
+---@field on_attach? fun(block: string)
+
+---@class NeorexAbsentProcess
+---@field state "absent"
+
+---@alias NeorexTerminalStatus NeorexTerminalProcess|NeorexAbsentProcess
+
+---@class NeorexBlocksCache
+---@field loaded boolean
+---@field blocks? table<string, true>
+
+---@class NeorexRunner
+---@field package _rex NeorexRunnerRex
+---@field package _ui NeorexRunnerUI
+---@field package _cwd fun(): string
+---@field package _selected? string
+---@field package _latest_picker? NeorexWindowTerminal[]
+---@field package _selection_revision integer
+---@field package _open_unconfirmed boolean
+---@field package _percent integer
+local Runner = {}
+Runner.__index = Runner
+
 local M = {}
-local selected
-local latest_picker
-local selection_revision = 0
-local open_unconfirmed = false
-local percent = 50
-local block_id = ("^block:xxxxxxxx%-xxxx%-xxxx%-xxxx%-xxxxxxxxxxxx$"):gsub("x", "%%x")
+local default_runner
 
-local function terminal_status(terminal)
-  local target = vim.json.encode({ block_id = terminal.block })
-  local output, err = rex.run({ "api", "call", "-s", terminal.source, "com.superlogical.terminal.process", target })
-  if not output then
-    return nil, err
-  end
+---@type NeorexRunnerUI
+local default_ui = {
+  select = function(items, opts, on_choice)
+    vim.ui.select(items, opts, on_choice)
+  end,
+  confirm = function(msg, choices, default)
+    return vim.fn.confirm(msg, choices, default)
+  end,
+  input = function(prompt, default)
+    return vim.fn.input(prompt, default)
+  end,
+  notify = function(msg, level)
+    vim.notify(msg, level)
+  end,
+}
 
-  local ok, process = pcall(vim.json.decode, output)
-  local exit = ok and type(process) == "table" and process.last_exit
-  if exit == vim.NIL then
-    return process
-  end
-  if type(exit) == "table" and type(exit.exit_code) == "number" and exit.exit_code % 1 == 0 then
-    return process, "the Rex terminal's program has exited"
-  end
-  return nil, "invalid Rex terminal process"
+---@return string
+local function default_cwd()
+  return vim.fn.getcwd()
 end
 
-local function valid_block_id(value)
-  return type(value) == "string" and value:match(block_id) ~= nil
+---@param err NeorexRexError?
+---@return string
+local function error_message(err)
+  assert(err ~= nil)
+  return err.message
 end
 
-local function select_runner(block)
-  selected = block
-  selection_revision = selection_revision + 1
-  open_unconfirmed = false
-end
-
-function M.target()
-  if not rex.inside() then
-    return nil, "Neovim is outside Rex"
-  end
-
-  if not selected then
-    return nil, "choose a runner with :Neorex runner attach or open"
-  end
-
-  return selected
-end
-
-local function positions(node, path, result)
-  if node.block_id and node.block_id ~= vim.NIL then
-    assert(valid_block_id(node.block_id))
-    result[node.block_id] = path
-    return
-  end
-
-  local split = node.split
-  assert(type(split.direction) == "string")
-  local vertical = split.direction == "vertical"
-  local prefix = path == "" and "" or path .. " / "
-  positions(split.before, prefix .. (vertical and "top" or "left"), result)
-  positions(split.after, prefix .. (vertical and "bottom" or "right"), result)
-end
-
-local function band(center, low, high)
-  if center < 1 / 3 then
-    return low
-  elseif center > 2 / 3 then
-    return high
-  end
-
-  return ""
-end
-
-local function layer_position(layer, index)
-  if layer.kind == "tiled" then
-    return ""
-  end
-
-  local x, y, w, h = unpack(layer.bounds)
-  local side = band(x + w / 2, "left", "right")
-  local height = band(y + h / 2, "top", "bottom")
-  local location = vim.trim(height .. " " .. side)
-  return ("float %d (%s)"):format(index - 1, location == "" and "center" or location)
-end
-
-local function array(value)
-  if value == vim.NIL then
-    return {}
-  end
-
-  assert(vim.islist(value))
-  return value
-end
-
-local function optional_block_id(value)
-  if value == nil or value == vim.NIL then
-    return nil
-  end
-
-  assert(valid_block_id(value))
-  return value
-end
-
-local function terminals(output, editor)
-  local window = vim.json.decode(output)
-  local tiled_zoom = optional_block_id(window.tiled_zoomed_block_id)
-  local zoom = optional_block_id(window.zoomed_block_id)
-  -- Rex also reports a focused tiled zoom as zoomed_block_id.
-  local floating_zoom = zoom ~= tiled_zoom and zoom
-  local choices = {}
-  local contains_editor = false
-  for i, layer in ipairs(array(window.layers)) do
-    local zoomed = floating_zoom or (layer.kind == "tiled" and tiled_zoom)
-    local paths = {}
-    if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
-      positions(layer.layout, layer_position(layer, i), paths)
-    end
-
-    for _, block in ipairs(array(layer.blocks)) do
-      local id = block.block_id
-      if id == editor then
-        contains_editor = true
-      elseif
-        layer.state ~= "minimized"
-        and (not zoomed or id == zoomed)
-        and id ~= vim.NIL
-        and block.creator_name == "com.superlogical.terminal"
-      then
-        local path = assert(paths[id])
-        local title = vim.fn.strtrans(block.label or "terminal")
-        table.insert(choices, { id = id, title = title, label = (path == "" and "tiled" or path) .. " · " .. title })
-      end
-    end
-  end
-
-  -- Rex resolves a detached editor's default window to the session's active one.
-  return choices, contains_editor
-end
-
-local function block_is_absent(editor, id)
-  local output, err = rex.run({ "api", "call", "-s", editor, "session.list_blocks" })
-  if not output then
-    return nil, err
-  end
-
-  local ok, result = pcall(vim.json.decode, output)
-  if not ok or type(result) ~= "table" or not vim.islist(result.blocks) then
-    return nil, "invalid Rex block list"
-  end
-
-  for _, block in ipairs(result.blocks) do
-    if type(block) ~= "table" or not valid_block_id(block.block_id) then
-      return nil, "invalid Rex block list"
-    end
-
-    if block.block_id == id then
-      return false
-    end
-  end
-
-  return true
-end
-
-local function running_terminal(editor, block)
-  local process, reason = terminal_status({ source = editor, block = block })
-  if not reason then
-    return process
-  end
-
-  if process then
-    return nil
-  end
-
-  local absent, lookup_error = block_is_absent(editor, block)
-  if absent then
-    return nil
-  end
-
-  return nil, lookup_error or reason
-end
-
-local function running_terminals(choices, editor)
-  local running = {}
-  local titles = {}
-  for _, choice in ipairs(choices) do
-    local process, reason = running_terminal(editor, choice.id)
-    if reason then
-      return nil, reason
-    end
-
-    if process then
-      local foreground = process.foreground
-      if type(foreground) == "table" and type(foreground.cwd) == "string" and foreground.cwd ~= "" then
-        choice.cwd = vim.fn.strtrans(foreground.cwd)
-      end
-      titles[choice.title] = (titles[choice.title] or 0) + 1
-      table.insert(running, choice)
-    end
-  end
-
-  for _, choice in ipairs(running) do
-    if titles[choice.title] > 1 and choice.cwd then
-      choice.label = choice.label .. " · " .. choice.cwd
-    end
-  end
-  return running
-end
-
-local function window_terminals(editor)
-  local output, err = rex.run({ "window", "inspect", "-s", editor, "--json" })
-  if not output then
-    return nil, err
-  end
-
-  local ok, candidates, contains_editor = pcall(terminals, output, editor)
-  if not ok then
-    return nil, "invalid Rex window"
-  end
-
-  return contains_editor and candidates or {}
-end
-
----@param options { suggest_open?: boolean, on_attach?: fun(block: string) }
-function M.attach(options)
-  local on_attach = options.on_attach
-  if on_attach ~= nil and type(on_attach) ~= "function" then
-    return nil, "expected an attachment callback"
-  end
-
-  if not rex.inside() then
-    return nil, "Neovim is outside Rex"
-  end
-
-  local editor = vim.env.REX_BLOCK
-  local candidates, err = window_terminals(editor)
-  if not candidates then
-    return nil, err
-  end
-
-  local choices, inspect_err = running_terminals(candidates, editor)
-  if not choices then
-    return nil, inspect_err
-  end
-  if #choices == 0 then
-    local reason = "no other Rex terminals in this window"
-    if options.suggest_open then
-      reason = reason .. "\nOpen one with :Neorex runner open below."
-    end
-    return nil, reason
-  end
-
-  local function attach_visible_terminal(block)
-    local _, reason = terminal_status({ source = editor, block = block })
-    if reason then
-      return nil, reason
-    end
-
-    local current, inspect_reason = window_terminals(editor)
-    if not current then
-      return nil, inspect_reason
-    end
-
-    if not vim.iter(current):any(function(candidate)
-      return candidate.id == block
-    end) then
-      return nil, "the chosen terminal is no longer visible in this Rex window"
-    end
-
-    select_runner(block)
-    if on_attach then
-      on_attach(block)
-    end
+---@param blocks table<string, true>
+---@param block string
+---@return boolean
+local function has_block(blocks, block)
+  if blocks[block] then
     return true
   end
 
-  if #choices == 1 then
-    latest_picker = nil
-    return attach_visible_terminal(choices[1].id)
+  for id in pairs(blocks) do
+    if layout.same_block_id(id, block) then
+      return true
+    end
   end
 
-  local picker_revision = selection_revision
-  latest_picker = choices
-  vim.ui.select(choices, {
-    prompt = "Attach Rex terminal:",
-    format_item = function(choice)
-      return choice.label
-    end,
-  }, function(choice)
-    if latest_picker ~= choices then
-      return
-    end
-
-    latest_picker = nil
-    if not choice or selection_revision ~= picker_revision then
-      return
-    end
-
-    local _, reason = attach_visible_terminal(choice.id)
-    if reason then
-      vim.notify(reason, vim.log.levels.WARN)
-    end
-  end)
-  return true
+  return false
 end
 
-local function submit_text(input)
-  local block, source, text = input.block, input.source, input.text
+---@param self NeorexRunner
+---@return string?, string?
+local function editor_block(self)
+  local editor = self._rex:editor_block()
+  if not editor then
+    return nil, "Neovim is outside Rex"
+  end
+
+  return editor
+end
+
+---@param self NeorexRunner
+---@return string?, string?, string?
+local function target_in_editor(self)
+  local editor, err = editor_block(self)
+  if not editor then
+    return nil, nil, err
+  end
+
+  if not self._selected then
+    return nil, nil, "choose a runner with :Neorex runner attach or open"
+  end
+
+  return self._selected, editor
+end
+
+---@param self NeorexRunner
+---@param block string
+local function select_runner(self, block)
+  self._selected = block
+  self._selection_revision = self._selection_revision + 1
+  self._open_unconfirmed = false
+end
+
+---@param self NeorexRunner
+---@param opts { editor: string, block: string, blocks_cache?: NeorexBlocksCache }
+---@return NeorexTerminalStatus?, NeorexRexError?
+local function inspect_terminal(self, opts)
+  local process, err = self._rex:terminal_process({ editor = opts.editor, block = opts.block })
+  if process then
+    return process
+  end
+
+  if not err or err.kind ~= "not_found" then
+    return nil, err
+  end
+
+  local cache = opts.blocks_cache
+  if cache and cache.loaded and cache.blocks and not has_block(cache.blocks, opts.block) then
+    return { state = "absent" }
+  end
+
+  local blocks, list_err = self._rex:list_blocks(opts.editor)
+  if not blocks then
+    return nil, list_err
+  end
+
+  if cache then
+    cache.loaded = true
+    cache.blocks = blocks
+  end
+
+  if not has_block(blocks, opts.block) then
+    return { state = "absent" }
+  end
+
+  return nil, err
+end
+
+---@param self NeorexRunner
+---@param editor string
+---@return NeorexWindowTerminal[]?, string?
+local function discover_running_terminals(self, editor)
+  local window, err = self._rex:window_terminals(editor)
+  if not window then
+    return nil, error_message(err)
+  end
+
+  if not window.contains_editor then
+    return {}
+  end
+
+  local running = {}
+  local blocks_cache = { loaded = false }
+  for _, candidate in ipairs(window.terminals) do
+    local status, inspect_err = inspect_terminal(self, {
+      editor = editor,
+      block = candidate.id,
+      blocks_cache = blocks_cache,
+    })
+    if not status then
+      return nil, error_message(inspect_err)
+    end
+
+    if status.state == "running" then
+      table.insert(running, {
+        id = candidate.id,
+        title = candidate.title,
+        label = candidate.label,
+        cwd = status.cwd,
+      })
+    end
+  end
+
+  return layout.disambiguate_labels(running)
+end
+
+---@param self NeorexRunner
+---@param opts { editor: string, block: string }
+---@return boolean?, string?
+local function confirm_picked_terminal(self, opts)
+  local process, err = self._rex:terminal_process({ editor = opts.editor, block = opts.block })
+  if not process then
+    return nil, error_message(err)
+  end
+
+  if process.state == "exited" then
+    return nil, "the Rex terminal's program has exited"
+  end
+
+  local window, window_err = self._rex:window_terminals(opts.editor)
+  if not window then
+    return nil, error_message(window_err)
+  end
+
+  if not window.contains_editor then
+    return nil, "the chosen terminal is no longer visible in this Rex window"
+  end
+
+  for _, candidate in ipairs(window.terminals) do
+    if layout.same_block_id(candidate.id, opts.block) then
+      return true
+    end
+  end
+
+  return nil, "the chosen terminal is no longer visible in this Rex window"
+end
+
+---@param message string
+---@param is_selected boolean
+---@return string
+local function with_runner_hint(message, is_selected)
+  if is_selected then
+    return message .. "\nChoose another runner with :Neorex runner attach or open."
+  end
+
+  return message
+end
+
+---@param self NeorexRunner
+---@param input { block?: string, source: string, text: string }
+---@return boolean?, string?
+local function submit_text(self, input)
+  local block = input.block
   if block == nil then
-    block = selected
+    block = self._selected
     if not block then
       return nil, "attach a Rex terminal first"
     end
   end
 
-  if not valid_block_id(block) then
+  if not layout.valid_block_id(block) then
     return nil, "expected a full Rex block ID"
   end
 
-  if block:lower() == source:lower() then
+  if layout.same_block_id(block, input.source) then
     return nil, "choose a terminal other than the editor"
   end
 
-  local _, err = terminal_status({ source = source, block = block })
-  if err then
-    if block == selected then
-      err = err .. "\nChoose another runner with :Neorex runner attach or open."
-    end
-    return nil, err
+  local is_selected = self._selected ~= nil and layout.same_block_id(block, self._selected)
+  local process, err = self._rex:terminal_process({ editor = input.source, block = block })
+  if not process then
+    return nil, with_runner_hint(error_message(err), is_selected)
   end
 
-  local payload = vim.json.encode({ block_id = block, event = { type = "paste", payload = { text = text } } })
+  if process.state == "exited" then
+    return nil, with_runner_hint("the Rex terminal's program has exited", is_selected)
+  end
+
   local recovery = "\nCheck the runner before sending again."
-  local pasted, paste_err, paste_failure = rex.run({ "api", "call", "-s", source, "block.event", "-" }, payload)
+  local pasted, paste_err = self._rex:paste({ editor = input.source, block = block, text = input.text })
   if not pasted then
-    if paste_failure == "unconfirmed" then
-      return nil, "Rex did not confirm the paste: " .. paste_err .. recovery
+    local paste_message = error_message(paste_err)
+    if paste_err and paste_err.kind == "unconfirmed" then
+      return nil, "Rex did not confirm the paste: " .. paste_message .. recovery
     end
 
-    return nil, paste_err
+    return nil, paste_message
   end
 
-  local submitted, submit_err = rex.request({ "send-key", "-s", source, "-b", block, "enter" })
+  local submitted, submit_err = self._rex:send_key({ editor = input.source, block = block, key = "enter" })
   if not submitted then
-    return nil, "Rex accepted the paste but did not confirm Enter: " .. submit_err .. recovery
+    return nil, "Rex accepted the paste but did not confirm Enter: " .. error_message(submit_err) .. recovery
   end
 
   return true
 end
 
-function M.prepare_send(input)
-  if not rex.inside() then
-    return nil, "Neovim is outside Rex"
+---@param self NeorexRunner
+---@param reason string
+---@return nil, string
+local function unconfirmed_open(self, reason)
+  self._open_unconfirmed = true
+  return nil,
+    "Rex did not confirm opening the runner: "
+      .. reason
+      .. "\nCheck Rex before opening again. If the terminal appeared, use :Neorex runner attach."
+end
+
+---@param self NeorexRunner
+---@param opts { editor: string, block: string }
+---@return NeorexSplitBorder?, boolean?, string?
+local function current_border(self, opts)
+  local split, is_before, err = self._rex:session_border(opts)
+  if not split then
+    if err and err.kind == "not_found" then
+      return nil, nil, "open the runner in a visible split first"
+    end
+
+    return nil, nil, error_message(err)
+  end
+
+  return split, is_before
+end
+
+---@return string?, string?
+function Runner:target()
+  local block, _, err = target_in_editor(self)
+  if not block then
+    return nil, err
+  end
+
+  return block
+end
+
+---@param options? NeorexAttachOptions
+---@return boolean?, string?
+function Runner:attach(options)
+  local opts = options or {}
+  local on_attach = opts.on_attach
+  if on_attach ~= nil and type(on_attach) ~= "function" then
+    return nil, "expected an attachment callback"
+  end
+
+  local editor, err = editor_block(self)
+  if not editor then
+    return nil, err
+  end
+
+  local choices, discover_err = discover_running_terminals(self, editor)
+  if not choices then
+    return nil, discover_err
+  end
+
+  if #choices == 0 then
+    local reason = "no other Rex terminals in this window"
+    if opts.suggest_open then
+      reason = reason .. "\nOpen one with :Neorex runner open below."
+    end
+
+    return nil, reason
+  end
+
+  if #choices == 1 then
+    self._latest_picker = nil
+    select_runner(self, choices[1].id)
+    if on_attach then
+      on_attach(choices[1].id)
+    end
+
+    return true
+  end
+
+  local picker_revision = self._selection_revision
+  self._latest_picker = choices
+  self._ui.select(choices, {
+    prompt = "Attach Rex terminal:",
+    format_item = function(choice)
+      return choice.label
+    end,
+  }, function(choice)
+    if self._latest_picker ~= choices then
+      return
+    end
+
+    self._latest_picker = nil
+    if not choice or self._selection_revision ~= picker_revision then
+      return
+    end
+
+    local confirmed, reason = confirm_picked_terminal(self, { editor = editor, block = choice.id })
+    if self._selection_revision ~= picker_revision then
+      return
+    end
+
+    if not confirmed then
+      self._ui.notify(assert(reason), vim.log.levels.WARN)
+      return
+    end
+
+    select_runner(self, choice.id)
+    if on_attach then
+      on_attach(choice.id)
+    end
+  end)
+
+  return true
+end
+
+---@param input { text: string }
+---@return (fun(block?: string): boolean?, string?)?, string?
+function Runner:prepare_send(input)
+  local source, err = editor_block(self)
+  if not source then
+    return nil, err
   end
 
   if type(input) ~= "table" or type(input.text) ~= "string" then
@@ -364,224 +428,168 @@ function M.prepare_send(input)
     return nil, "expected UTF-8 text"
   end
 
-  local text, source = input.text, vim.env.REX_BLOCK
+  local text = input.text
   return function(block)
-    return submit_text({ block = block, source = source, text = text })
+    return submit_text(self, { block = block, source = source, text = text })
   end
 end
 
-local function unconfirmed_open(reason)
-  open_unconfirmed = true
-  return nil,
-    "Rex did not confirm opening the runner: "
-      .. reason
-      .. "\nCheck Rex before opening again. If the terminal appeared, use :Neorex runner attach."
-end
-
-function M.open(side)
-  if not rex.inside() then
-    return nil, "Neovim is outside Rex"
+---@param side NeorexSplitSide
+---@return boolean?, string?
+function Runner:open(side)
+  local editor, err = editor_block(self)
+  if not editor then
+    return nil, err
   end
 
-  local editor = vim.env.REX_BLOCK
-  local block = selected
+  local block = self._selected
   if block then
-    local process, reason = running_terminal(editor, block)
-    if reason then
-      return nil, reason
+    local status, inspect_err = inspect_terminal(self, { editor = editor, block = block })
+    if not status then
+      return nil, error_message(inspect_err)
     end
 
-    if process then
-      return rex.call("session.move_block", {
-        block_id = block,
-        anchor_block_id = editor,
-        direction = side == "below" and "vertical" or "horizontal",
-        side = "after",
-        ratio = 1 - percent / 100,
+    if status.state == "running" then
+      local moved, move_err = self._rex:move_block({
+        editor = editor,
+        block = block,
+        side = side,
+        percent = self._percent,
       })
-    end
-  end
+      if not moved then
+        return nil, error_message(move_err)
+      end
 
-  if open_unconfirmed then
-    local revision = selection_revision
-    local choice = vim.fn.confirm("Check Rex for the earlier runner first. Open another terminal?", "&Open\n&Cancel", 2)
-    if choice ~= 1 or revision ~= selection_revision then
       return true
     end
   end
 
-  local output, err, failure = rex.run({
-    "split",
-    "-b",
-    editor,
-    "--label=nvim-runner",
-    "--focus=false",
-    "--split=" .. side,
-    "--ratio=" .. percent,
-    "--cwd=" .. vim.fn.getcwd(),
-    "--json",
+  if self._open_unconfirmed then
+    local revision = self._selection_revision
+    local choice =
+      self._ui.confirm("Check Rex for the earlier runner first. Open another terminal?", "&Open\n&Cancel", 2)
+    if choice ~= 1 or revision ~= self._selection_revision then
+      return true
+    end
+  end
+
+  local created, split_err = self._rex:split({
+    editor = editor,
+    side = side,
+    percent = self._percent,
+    cwd = self._cwd(),
   })
-  if not output then
-    if failure == "unconfirmed" then
-      return unconfirmed_open(err)
+  if not created then
+    local message = error_message(split_err)
+    if split_err and (split_err.kind == "unconfirmed" or split_err.kind == "invalid_response") then
+      return unconfirmed_open(self, message)
     end
 
-    return nil, err
+    return nil, message
   end
 
-  local ok, created = pcall(vim.json.decode, output)
-  if
-    not ok
-    or type(created) ~= "table"
-    or not vim.islist(created.block_ids)
-    or not valid_block_id(created.block_ids[1])
-  then
-    return unconfirmed_open("invalid split result")
-  end
-
-  select_runner(created.block_ids[1])
+  select_runner(self, created)
   return true
 end
 
-function M.clear()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:clear()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  local cleared, reason = rex.call("com.superlogical.terminal.clear", { block_id = block })
+  local cleared, reason = self._rex:clear_terminal({ editor = editor, block = block })
   if not cleared then
-    return nil, reason .. "\nIf the runner closed, choose another with :Neorex runner attach or open."
+    return nil, error_message(reason) .. "\nIf the runner closed, choose another with :Neorex runner attach or open."
   end
 
   return true
 end
 
-function M.focus()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:focus()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  return rex.request({ "focus", "-s", vim.env.REX_BLOCK, block })
+  local focused, focus_err = self._rex:focus_block({ editor = editor, block = block })
+  if not focused then
+    return nil, error_message(focus_err)
+  end
+
+  return true
 end
 
-function M.hide()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:hide()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  return rex.call("session.detach_block", { block_id = block })
+  local hidden, hide_err = self._rex:detach_block({ editor = editor, block = block })
+  if not hidden then
+    return nil, error_message(hide_err)
+  end
+
+  return true
 end
 
-function M.close()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:close()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  local closed, reason = rex.request({ "block", "close", "-s", vim.env.REX_BLOCK, block })
-  if closed and selected == block then
+  local closed, close_err = self._rex:close_block({ editor = editor, block = block })
+  if not closed then
+    return nil, error_message(close_err)
+  end
+
+  if self._selected == block then
     -- Keep the target so the next send cannot silently attach to a different terminal.
-    selection_revision = selection_revision + 1
+    self._selection_revision = self._selection_revision + 1
   end
 
-  return closed, reason
+  return true
 end
 
-function M.interrupt()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:interrupt()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  return rex.request({ "send-key", "-s", vim.env.REX_BLOCK, "-b", block, "ctrl+c" })
+  local interrupted, interrupt_err = self._rex:send_key({ editor = editor, block = block, key = "ctrl+c" })
+  if not interrupted then
+    return nil, error_message(interrupt_err)
+  end
+
+  return true
 end
 
-local function split_for(node, block)
-  local split = node.split
-  if not split then
-    return
-  end
-
-  if split.before.block_id == block then
-    return split, true
-  end
-  if split.after.block_id == block then
-    return split, false
-  end
-
-  local found, before = split_for(split.before, block)
-  if found then
-    return found, before
-  end
-  return split_for(split.after, block)
-end
-
-local function first_block(node)
-  while node.split do
-    node = node.split.before
-  end
-  return node.block_id
-end
-
-local function border(session, block)
-  for _, window in ipairs(session.windows) do
-    for _, layer in ipairs(window.layers) do
-      if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
-        local split, before = split_for(layer.layout, block)
-        if split then
-          local other = first_block(before and split.after or split.before)
-          assert(valid_block_id(other))
-          assert(split.ratio > 0 and split.ratio < 1)
-          assert(split.direction == "horizontal" or split.direction == "vertical")
-          return {
-            direction = split.direction,
-            before_block_id = before and block or other,
-            after_block_id = before and other or block,
-            ratio = split.ratio,
-          },
-            before
-        end
-      end
-    end
-  end
-end
-
-local function current_border(block)
-  local output, reason = rex.run({ "api", "call", "-s", vim.env.REX_BLOCK, "session.view" })
-  if not output then
-    return nil, nil, reason
-  end
-
-  local ok, split, before = pcall(function()
-    return border(vim.json.decode(output), block)
-  end)
-  if not ok then
-    return nil, nil, "invalid Rex session layout"
-  end
-
-  if not split then
-    return nil, nil, "open the runner in a visible split first"
-  end
-
-  return split, before
-end
-
-function M.resize()
-  local block, err = M.target()
-  if not block then
+---@return boolean?, string?
+function Runner:resize()
+  local block, editor, err = target_in_editor(self)
+  if not block or not editor then
     return nil, err
   end
 
-  local split, before, layout_err = current_border(block)
+  local split, is_before, border_err = current_border(self, { editor = editor, block = block })
   if not split then
-    return nil, layout_err
+    return nil, border_err
   end
 
-  local ratio = before and split.ratio or 1 - split.ratio
-  local input = vim.fn.input("Runner size (1-99%): ", tostring(math.floor(ratio * 100 + 0.5)))
+  local ratio = 1 - split.ratio
+  if is_before then
+    ratio = split.ratio
+  end
+
+  local input = self._ui.input("Runner size (1-99%): ", tostring(math.floor(ratio * 100 + 0.5)))
   if input == "" then
     return true
   end
@@ -591,18 +599,109 @@ function M.resize()
     return nil, "runner size must be an integer from 1 to 99"
   end
 
-  split, before, layout_err = current_border(block)
+  split, is_before, border_err = current_border(self, { editor = editor, block = block })
   if not split then
-    return nil, layout_err
+    return nil, border_err
   end
 
-  split.ratio = before and size / 100 or 1 - size / 100
-  local resized, resize_err = rex.call("session.resize_pane", split)
-  if resized then
-    percent = size
+  local next_ratio = 1 - size / 100
+  if is_before then
+    next_ratio = size / 100
   end
 
-  return resized, resize_err
+  local updated_split = {
+    direction = split.direction,
+    before_block_id = split.before_block_id,
+    after_block_id = split.after_block_id,
+    ratio = next_ratio,
+  }
+  local resized, resize_err = self._rex:resize_pane({ editor = editor, split = updated_split })
+  if not resized then
+    return nil, error_message(resize_err)
+  end
+
+  self._percent = math.floor(size)
+  return true
+end
+
+---@param deps? NeorexRunnerDeps
+---@return NeorexRunner
+function M.new(deps)
+  local options = deps or {}
+  local runner = {
+    _rex = options.rex or rex.default(),
+    _ui = options.ui or default_ui,
+    _cwd = options.cwd or default_cwd,
+    _selected = nil,
+    _latest_picker = nil,
+    _selection_revision = 0,
+    _open_unconfirmed = false,
+    _percent = 50,
+  }
+
+  return setmetatable(runner, Runner)
+end
+
+---@return NeorexRunner
+function M.default()
+  if not default_runner then
+    default_runner = M.new()
+  end
+
+  return default_runner
+end
+
+---@return string?, string?
+function M.target()
+  return M.default():target()
+end
+
+---@param options? NeorexAttachOptions
+---@return boolean?, string?
+function M.attach(options)
+  return M.default():attach(options)
+end
+
+---@param input { text: string }
+---@return (fun(block?: string): boolean?, string?)?, string?
+function M.prepare_send(input)
+  return M.default():prepare_send(input)
+end
+
+---@param side NeorexSplitSide
+---@return boolean?, string?
+function M.open(side)
+  return M.default():open(side)
+end
+
+---@return boolean?, string?
+function M.clear()
+  return M.default():clear()
+end
+
+---@return boolean?, string?
+function M.focus()
+  return M.default():focus()
+end
+
+---@return boolean?, string?
+function M.hide()
+  return M.default():hide()
+end
+
+---@return boolean?, string?
+function M.close()
+  return M.default():close()
+end
+
+---@return boolean?, string?
+function M.interrupt()
+  return M.default():interrupt()
+end
+
+---@return boolean?, string?
+function M.resize()
+  return M.default():resize()
 end
 
 return M

@@ -748,65 +748,6 @@ exec "$real_rex" "$@"
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
 
-    def test_send_rejects_the_only_terminal_detached_during_discovery(self):
-        _, _, shell = self.editor_for_commands()
-        captured = self.capture_next_terminal_line(shell)
-        detached = shlex.quote(str(self.directory / "detached"))
-        target = shlex.quote(json.dumps({"block_id": shell}))
-        self.install_rex_fault(f"""
-if [ "$7" = com.superlogical.terminal.process ] && [ ! -f {detached} ]; then
-  process=$("$real_rex" "$@") || exit "$?"
-  "$real_rex" --autostart=false api call -s probe session.detach_block {target} >/dev/null || exit "$?"
-  touch {detached}
-  printf '%s\\n' "$process"
-  exit
-fi
-""")
-        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
-
-        attached, *_ = json.loads(
-            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner send")
-        )
-
-        self.assertEqual(self.block_placements()[shell], "detached")
-        self.assertFalse(attached)
-        self.assert_rejected(self.send(text="unexpected-follow-up"))
-        self.type_terminal(shell, "barrier\r")
-        wait_for(captured.is_file, True)
-        wait_for(captured.read_bytes, b"barrier")
-
-    def test_attach_rejects_the_only_terminal_that_exits_during_discovery(self):
-        _, source, sibling = self.editor_for_commands()
-        self.call("session.detach_block", block_id=sibling)
-        shell = self.open_keep_open_shell(source)
-        exited = shlex.quote(str(self.directory / "exited"))
-        block = shlex.quote(shell)
-        self.install_rex_fault(f"""
-if [ "$7" = com.superlogical.terminal.process ] && [ ! -f {exited} ]; then
-  process=$("$real_rex" "$@") || exit "$?"
-  "$real_rex" --autostart=false send-key -s probe -b {block} e x i t enter || exit "$?"
-  "$real_rex" --autostart=false wait -s probe --for 750ms {block} >/dev/null || exit "$?"
-  touch {exited}
-  printf '%s\\n' "$process"
-  exit
-fi
-""")
-
-        attached, *errors = json.loads(
-            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner attach")
-        )
-
-        self.assertEqual(self.block_placements()[shell], "placed")
-        self.assertEqual(
-            self.call("com.superlogical.terminal.process", block_id=shell)["last_exit"],
-            {"exit_code": 0},
-        )
-        self.assertFalse(attached)
-        self.assertIn("program has exited", errors[0])
-        self.assertEqual(
-            self.send(text="pwd"), {"error": "attach a Rex terminal first"}
-        )
-
     def test_explicit_attach_skips_a_terminal_whose_program_exited(self):
         _, source, runner = self.editor_with_mappings()
         self.exited_terminal_next_to(source)

@@ -366,6 +366,7 @@ check("explicit attach selects the only neighboring terminal without a picker", 
 
   vim.cmd("Neorex runner attach")
 
+  recorded_calls(inspect_window, inspect_process(runner))
   assert(neorex.send({ text = "pwd" }))
   pasted(runner, "pwd")
 end)
@@ -1259,6 +1260,7 @@ end
 local suite = { check = check, equal = equal, scope = scope }
 dofile("tests/layout.lua")(suite)
 dofile("tests/rex.lua")(suite)
+dofile("tests/runner.lua")(suite)
 
 assert(#failures == 0, table.concat(failures, "\n"))
 assert(count > 0, "no Neorex checks ran")
