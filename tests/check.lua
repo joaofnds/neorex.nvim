@@ -59,6 +59,7 @@ check("runner completion narrows by action and position", function()
   equal({ "runner" }, vim.fn.getcompletion("Neorex r", "cmdline"))
   equal({ "open" }, vim.fn.getcompletion("Neorex runner o", "cmdline"))
   equal({ "below", "right" }, vim.fn.getcompletion("Neorex runner open ", "cmdline"))
+  equal({ "once" }, vim.fn.getcompletion("Neorex runner run ", "cmdline"))
   equal({ "runner\tforget" }, vim.fn.getcompletion("Neorex runner\tfor", "cmdline"))
   no_cli()
 end)
@@ -369,6 +370,63 @@ check("run sends to the terminal chosen after the mapping returns", function()
     enter(runner)
   )
   pasted(runner, "pwd")
+end)
+
+check("a one-off uses the chosen runner and leaves the repeat command unset", function()
+  seed_runner_window()
+  local choose
+  set_picker(function(items, opts, on_choice)
+    choose = function()
+      local index = vim.fn.index(vim.tbl_map(opts.format_item, items), "right / bottom · shell") + 1
+      assert(index > 0)
+      on_choice(items[index], index)
+    end
+  end)
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xR"), "mx", false)
+  assert(choose, "runner picker did not open")
+  vim.api.nvim_feedkeys("pwd\r", "n", false)
+  choose()
+
+  recorded_calls(
+    { "window", "inspect", "-s", editor, "--json" },
+    inspect_process(runner),
+    inspect_process(runner),
+    paste,
+    enter(runner)
+  )
+  pasted(runner, "pwd")
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "ls\r", "mx", false)
+  pasted(runner, "ls")
+end)
+
+check("submitting an empty one-off leaves the saved command unsent", function()
+  attach_runner()
+  local run = vim.keycode("<Leader>xr")
+  vim.api.nvim_feedkeys(run .. "pwd\r", "mx", false)
+  vim.fn.delete(vim.env.NEOREX_CALLS)
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xR") .. "\r", "mx", false)
+
+  equal("", vim.v.errmsg)
+  no_cli()
+  vim.fn.delete(vim.env.NEOREX_PAYLOAD)
+  vim.api.nvim_feedkeys(run, "mx", false)
+  pasted(runner, "pwd")
+end)
+
+check("rejects an unknown run mode without replaying the saved command", function()
+  attach_runner()
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "pwd\r", "mx", false)
+  vim.fn.delete(vim.env.NEOREX_CALLS)
+
+  local ok, err = pcall(function()
+    vim.cmd("Neorex runner run typo")
+  end)
+
+  assert(not ok and vim.endswith(tostring(err), "Neorex: expected once as the only argument to runner run"), err)
+  no_cli()
 end)
 
 check("rejects an unexpected target before closing the runner", function()

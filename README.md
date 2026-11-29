@@ -31,6 +31,7 @@ return {
     { "<leader>x-", "<cmd>Neorex runner open below<cr>", desc = "Open runner below" },
     { "<leader>x=", "<cmd>Neorex runner open right<cr>", desc = "Open runner right" },
     { "<leader>xr", "<cmd>Neorex runner run<cr>", desc = "Run command in Rex" },
+    { "<leader>xR", "<cmd>Neorex runner run once<cr>", desc = "Run a one-off command in Rex" },
     { "<leader>xl", "<cmd>Neorex runner send<cr>", mode = { "n", "x" }, desc = "Send to Rex" },
   },
 }
@@ -58,6 +59,7 @@ Use `:Neorex runner attach` to pick a terminal by position and label, or `:Neore
 | `:Neorex runner attach` | Choose an existing terminal with `vim.ui.select`. Canceling keeps the current runner. |
 | `:Neorex runner open {below\|right}` | Open a terminal beside Neovim or place the current runner there. |
 | `:Neorex runner run` | Pick a runner if needed. Prompt for a command on first use, then repeat it. |
+| `:Neorex runner run once` | Pick a runner if needed and prompt for a one-off. Keep the remembered command. |
 | `:Neorex runner forget` | Clear the remembered command. |
 | `:Neorex runner send` | Send the current line or, from a Visual mapping, the exact selection. |
 | `:Neorex runner focus` | Focus the runner pane. |

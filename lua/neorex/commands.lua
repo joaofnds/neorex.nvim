@@ -27,27 +27,31 @@ local function focus_back()
   return rex.call("focus_history.reverse")
 end
 
-local function run_in(block)
-  if not remembered_command then
-    local input = vim.fn.input("Runner command: ")
-    if input == "" then
+local function run_in(block, once)
+  local text = remembered_command
+  if once or not text then
+    text = vim.fn.input(once and "Run once: " or "Runner command: ")
+    if text == "" then
       return true
     end
 
-    remembered_command = input
+    if not once then
+      remembered_command = text
+    end
   end
 
-  return neorex.send({ block = block, text = remembered_command })
+  return neorex.send({ block = block, text = text })
 end
 
-local function run()
+local function run(mode)
+  local once = mode == "once"
   local block = runner.target()
   if block then
-    return run_in(block)
+    return run_in(block, once)
   end
 
   return neorex.attach(function(chosen)
-    local _, err = run_in(chosen)
+    local _, err = run_in(chosen, once)
     if err then
       report(err)
     end
@@ -106,7 +110,7 @@ local branches = {
     interrupt = { run = runner.interrupt },
     open = { run = runner.open, choices = { below = true, right = true } },
     resize = { run = runner.resize },
-    run = { run = run },
+    run = { run = run, choices = { once = true }, optional_argument = true },
     send = { run = send },
   },
 }
@@ -139,8 +143,9 @@ function M.execute(args)
   end
 
   if command.choices then
-    if #args ~= 3 or not command.choices[argument] then
-      return report("expected " .. names(command.choices) .. " after " .. branch .. " " .. action)
+    local valid = (#args == 2 and command.optional_argument) or (#args == 3 and command.choices[argument])
+    if not valid then
+      return report("expected " .. names(command.choices) .. " as the only argument to " .. branch .. " " .. action)
     end
   elseif #args ~= 2 then
     return report(branch .. " " .. action .. " takes no arguments")

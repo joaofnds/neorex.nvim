@@ -700,6 +700,32 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
 
+    def test_a_one_off_preserves_the_remembered_command(self):
+        _, source, _ = self.editor_for_commands("""
+vim.g.mapleader = " "
+dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
+""")
+        output = self.directory / "commands"
+        destination = shlex.quote(str(output))
+        self.runner_command("open below")
+        self.press_terminal(source, "space", "x", "r")
+        wait_for(lambda: "Runner command:" in self.terminal_screen(source), True)
+        self.type_terminal(source, f"echo test >> {destination}")
+        self.press_terminal(source, "enter")
+        wait_for(output.is_file, True)
+
+        self.press_terminal(source, "space", "x", "shift+r")
+        wait_for(lambda: "Run once:" in self.terminal_screen(source), True)
+        self.type_terminal(
+            source, r"printf '%s\n' 'one  off' escaped\ space | cat >> " + destination
+        )
+        self.press_terminal(source, "enter")
+        wait_for(output.read_text, "test\none  off\nescaped space\n")
+        self.press_terminal(source, "space", "x", "r")
+
+        wait_for(output.read_text, "test\none  off\nescaped space\ntest\n")
+        self.assertEqual(self.focus(), source)
+
     def test_a_delayed_picker_keeps_a_runner_opened_after_the_picker(self):
         _, source, sibling = self.editor_for_commands("""
 vim.ui.select = function(items, _, choose)
