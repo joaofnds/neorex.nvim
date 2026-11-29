@@ -342,9 +342,15 @@ end)
 check("rejects a resize when Rex omits the split ratio", function()
   attach_runner()
   vim.env.NEOREX_VIEW = vim.json.encode({
-    layers = {
+    windows = {
       {
-        layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } } },
+        layers = {
+          {
+            layout = {
+              split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } },
+            },
+          },
+        },
       },
     },
   })
@@ -353,13 +359,35 @@ check("rejects a resize when Rex omits the split ratio", function()
     vim.cmd("Neorex runner resize")
   end)
 
-  assert(not ok and vim.endswith(tostring(err), "Neorex: invalid Rex window layout"), err)
-  recorded_calls({ "window", "inspect", "-s", editor, "--json" })
+  assert(not ok and vim.endswith(tostring(err), "Neorex: invalid Rex session layout"), err)
+  recorded_calls({ "api", "call", "-s", editor, "session.view" })
 end)
 
 check("requires attachment for implicit sends", function()
   equal({ nil, "attach a Rex terminal first" }, { neorex.send({ text = "ls" }) })
   no_cli()
+end)
+
+check("explains how to recover from an unconfirmed runner open", function()
+  vim.env.NEOREX_REX_ERROR = "timed out waiting for rex"
+
+  local ok, err = pcall(function()
+    vim.cmd("Neorex runner open below")
+  end)
+
+  assert(not ok and tostring(err):find("Rex did not confirm opening the runner", 1, true), err)
+  assert(vim.endswith(tostring(err), "If the terminal appeared, use :Neorex runner attach."), err)
+  recorded_calls({
+    "split",
+    "-b",
+    editor,
+    "--label=nvim-runner",
+    "--focus=false",
+    "--split=below",
+    "--ratio=50",
+    "--cwd=" .. vim.fn.getcwd(),
+    "--json",
+  })
 end)
 
 check("reports a window containing only the editor", function()

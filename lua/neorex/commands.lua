@@ -12,11 +12,14 @@ local function focus_back()
     if not moved then
       return nil, tostring(err)
     end
+
     return true
   end
+
   if not rex.inside() then
     return false
   end
+
   return rex.call("focus_history.reverse")
 end
 
@@ -25,13 +28,16 @@ local function run()
   if not block then
     return nil, err
   end
+
   if not remembered_command then
     local input = vim.fn.input("Runner command: ")
     if input == "" then
       return true
     end
+
     remembered_command = input
   end
+
   return neorex.send({ block = block, text = remembered_command })
 end
 
@@ -45,10 +51,12 @@ local function send()
   if mode == "v" or mode == "V" or mode == "\22" then
     return neorex.send_selection()
   end
+
   local line = vim.api.nvim_get_current_line()
   if line:find("\0", 1, true) then
     return nil, "line contains a NUL byte"
   end
+
   return neorex.send({ text = line })
 end
 
@@ -115,6 +123,7 @@ function M.execute(args)
   if not actions then
     return report("expected " .. names(branches))
   end
+
   local command = actions[action]
   if not command then
     return report("expected " .. names(actions) .. " after " .. branch)
@@ -142,18 +151,22 @@ function M.complete(lead, line, cursor)
   if not ok then
     return {}
   end
+
   local args = parsed.args or {}
   local branch, action = args[1], args[2]
   if not branch then
     return matching(branches, prefix, preceding)
   end
+
   local actions = branches[branch]
   if not actions or args[3] then
     return {}
   end
+
   if not action then
     return matching(actions, prefix, preceding)
   end
+
   local command = actions[action]
   if command and command.choices then
     return matching(command.choices, prefix, preceding)

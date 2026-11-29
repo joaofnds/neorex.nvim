@@ -643,8 +643,28 @@ end
 
 
 class CommandWorkflows(RexHarness):
+    def editor_for_commands(self, config=""):
+        return self.editor_and_shell('vim.cmd.runtime("plugin/neorex.lua")\n' + config)
+
     def runner_command(self, action):
         return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
+
+    def type_terminal(self, block, text):
+        self.rex("send", "-s", "probe", "-b", block, text)
+
+    def press_terminal(self, block, *keys):
+        self.rex("send-key", "-s", "probe", "-b", block, *keys)
+
+    def terminal_screen(self, block):
+        return self.rex("capture", "-s", "probe", "-b", block)
+
+    def start_resize(self, source):
+        self.lua('vim.keymap.set("n", "R", _A)', "<cmd>Neorex runner resize<cr>")
+        self.press_terminal(source, "shift+r")
+        wait_for(lambda: "Runner size" in self.terminal_screen(source), True)
+
+    def submit_size(self, source, percent):
+        self.press_terminal(source, "ctrl+u", *str(percent), "enter")
 
     def block_placements(self):
         return {
@@ -664,8 +684,7 @@ class CommandWorkflows(RexHarness):
         )
 
     def test_a_delayed_picker_keeps_a_runner_opened_after_the_picker(self):
-        _, source, sibling = self.editor_and_shell("""
-vim.cmd.runtime("plugin/neorex.lua")
+        _, source, sibling = self.editor_for_commands("""
 vim.ui.select = function(items, _, choose)
   vim.api.nvim_create_user_command("ChooseProbeTerminal", function()
     choose(items[1], 1)
@@ -684,10 +703,7 @@ end
         self.assertEqual(self.block_placements(), {**original, runner: "detached"})
 
     def test_hidden_runner_reopens_and_receives_input_in_the_same_terminal(self):
-        _, source, sibling = self.editor_and_shell("""
-vim.cmd.runtime("plugin/neorex.lua")
-vim.keymap.set("n", "R", "<cmd>Neorex runner resize<cr>")
-""")
+        _, source, sibling = self.editor_for_commands()
         self.assertEqual(self.editor("exists(':Neorex')"), "2")
         original = self.block_placements()
         self.assertEqual(set(original), {source, sibling})
@@ -699,22 +715,9 @@ vim.keymap.set("n", "R", "<cmd>Neorex runner resize<cr>")
         self.assertEqual(self.split_beside_editor(), ("vertical", source, runner, 0.5))
         self.assertEqual(self.focus(), source)
 
-        self.rex("send-key", "-s", "probe", "-b", source, "shift+r")
-        wait_for(
-            lambda: "Runner size" in self.rex("capture", "-s", "probe", "-b", source),
-            True,
-        )
-        self.rex("send-key", "-s", "probe", "-b", source, "ctrl+u", "3", "5", "enter")
-
-        wait_for(self.split_beside_editor, ("vertical", source, runner, 0.65))
         ready = self.directory / "runner-ready"
-        self.rex(
-            "send",
-            "-s",
-            "probe",
-            "-b",
-            runner,
-            f"neorex_probe=chosen; touch {shlex.quote(str(ready))}\r",
+        self.type_terminal(
+            runner, f"neorex_probe=chosen; touch {shlex.quote(str(ready))}\r"
         )
         wait_for(ready.is_file, True)
 
@@ -726,7 +729,7 @@ vim.keymap.set("n", "R", "<cmd>Neorex runner resize<cr>")
 
         self.assertEqual(self.block_placements(), {**original, runner: "placed"})
         self.assertEqual(
-            self.split_beside_editor(), ("horizontal", source, runner, 0.65)
+            self.split_beside_editor(), ("horizontal", source, runner, 0.5)
         )
         marker = self.directory / "runner-command"
         self.lua(
@@ -742,13 +745,18 @@ vim.keymap.set("n", "R", "<cmd>Neorex runner resize<cr>")
         self.assertEqual(self.editor("win_getid()"), window)
         self.assertEqual(self.editor("v:errmsg"), "")
 
+    def test_close_removes_only_the_selected_runner(self):
+        self.editor_for_commands()
+        original = self.block_placements()
+        self.runner_command("open below")
+        self.assertEqual(len(self.block_placements().keys() - original.keys()), 1)
+
         self.runner_command("close")
 
         self.assertEqual(self.block_placements(), original)
 
     def test_sending_to_a_closed_runner_keeps_the_other_shell_untouched(self):
-        _, source, sibling = self.editor_and_shell("""
-vim.cmd.runtime("plugin/neorex.lua")
+        _, source, sibling = self.editor_for_commands("""
 vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
 """)
         self.assertEqual(self.editor("exists(':Neorex')"), "2")
@@ -757,11 +765,7 @@ vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
         (runner,) = self.block_placements().keys() - original.keys()
         ready = self.directory / "sibling-ready"
         input_file = self.directory / "sibling-input"
-        self.rex(
-            "send",
-            "-s",
-            "probe",
-            "-b",
+        self.type_terminal(
             sibling,
             f"touch {shlex.quote(str(ready))} && IFS= read -r line && "
             f'printf %s "$line" > {shlex.quote(str(input_file))}\r',
@@ -772,23 +776,135 @@ vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
         self.lua("vim.fn.setline(1, _A)", "unexpected-input")
         self.assertEqual(self.editor("v:errmsg"), "")
 
-        self.rex("send-key", "-s", "probe", "-b", source, "shift+q")
+        self.press_terminal(source, "shift+q")
 
-        wait_for(
-            lambda: "Neorex:" in self.rex("capture", "-s", "probe", "-b", source), True
-        )
+        wait_for(lambda: "Choose another runner" in self.terminal_screen(source), True)
         self.assertEqual(self.block_placements(), original)
         self.assertEqual(self.focus(), source)
-        self.rex("send", "-s", "probe", "-b", sibling, "barrier\r")
+        self.type_terminal(sibling, "barrier\r")
         wait_for(input_file.is_file, True)
         wait_for(input_file.read_bytes, b"barrier")
 
-        self.rex("send-key", "-s", "probe", "-b", source, "enter")
+        self.press_terminal(source, "enter")
         self.runner_command("open below")
 
         (replacement,) = self.block_placements().keys() - original.keys()
         self.assertNotEqual(replacement, runner)
         self.assertEqual(self.focus(), source)
+
+    def test_resize_changes_the_runner_split_in_another_window(self):
+        _, source, _ = self.editor_for_commands()
+        original = self.block_placements()
+        self.runner_command("open below")
+        (runner,) = self.block_placements().keys() - original.keys()
+        other = json.loads(
+            self.rex(
+                "window",
+                "new",
+                "-s",
+                "probe",
+                "--json",
+                "--shell=none",
+                "--",
+                "/bin/sh",
+                "-i",
+            )
+        )
+        (anchor,) = other["block_ids"]
+        moved = self.call("session.move_block", block_id=runner, anchor_block_id=anchor)
+        self.rex("focus", "-s", "probe", source)
+
+        self.start_resize(source)
+        self.submit_size(source, 25)
+
+        def current_split():
+            window = json.loads(
+                self.rex(
+                    "window", "inspect", "-s", "probe", other["window_id"], "--json"
+                )
+            )
+            split = window["layers"][0]["layout"]["split"]
+            return split["split_id"], split["ratio"], split["after"]["block_id"]
+
+        wait_for(current_split, (moved["created_split_id"], 0.75, runner))
+        self.assertEqual(self.focus(), source)
+
+    def test_resize_uses_the_split_at_submission(self):
+        _, source, _ = self.editor_for_commands()
+        original = self.block_placements()
+        self.runner_command("open below")
+        (runner,) = self.block_placements().keys() - original.keys()
+        self.start_resize(source)
+        created = self.call(
+            "session.new_split",
+            anchor_id=runner,
+            direction="vertical",
+            side="after",
+            layout={"block": {"flavor": "com.superlogical.terminal.shell"}},
+        )
+        (neighbor,) = created["block_ids"]
+
+        self.submit_size(source, 35)
+
+        def borders():
+            window = json.loads(self.rex("window", "inspect", "-s", "probe", "--json"))
+            outer = window["layers"][0]["layout"]["split"]["before"]["split"]
+            inner = outer["after"]["split"]
+            return (
+                outer["ratio"],
+                inner["ratio"],
+                inner["before"]["block_id"],
+                inner["after"]["block_id"],
+            )
+
+        wait_for(borders, (0.5, 0.35, runner, neighbor))
+
+    def test_an_unconfirmed_open_can_recover_the_created_runner(self):
+        shim_dir = self.directory / "fault-bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "rex"
+        real_rex = shlex.quote(REX)
+        shim.write_text(f"""#!/bin/sh
+unset REX_BIN_DIR
+if [ "$3" = split ]; then
+  {real_rex} "$@" > /dev/null || exit "$?"
+  exit 124
+fi
+exec {real_rex} "$@"
+""")
+        shim.chmod(0o700)
+        self.editor_for_commands(
+            f"vim.env.REX_BIN_DIR = {json.dumps(str(shim_dir))}\n"
+            + """
+vim.keymap.set("n", "O", "<cmd>Neorex runner open below<cr>")
+vim.ui.select = function(items, _, choose)
+  for i, item in ipairs(items) do
+    if item.label:find("nvim-runner", 1, true) then return choose(item, i) end
+  end
+  error("runner missing from picker")
+end
+"""
+        )
+        original = self.block_placements()
+        opened, error = json.loads(
+            self.lua(
+                "vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner open below"
+            )
+        )
+        self.assertFalse(opened)
+        self.assertIn("Rex did not confirm opening the runner", error)
+        after = self.block_placements()
+        self.assertEqual(len(after.keys() - original.keys()), 1)
+
+        self.lua('vim.api.nvim_feedkeys(vim.keycode(_A), "mx", false)', "O<Esc>")
+        self.assertEqual(self.block_placements(), after)
+        self.runner_command("attach")
+        marker = self.directory / "recovered"
+        self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
+        self.runner_command("send")
+
+        wait_for(marker.is_file, True)
+        self.assertEqual(self.block_placements(), after)
 
 
 if __name__ == "__main__":

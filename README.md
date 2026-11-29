@@ -68,6 +68,10 @@ Use `:Neorex runner attach` to pick a terminal by position and label, or `:Neore
 
 `run` and `send` paste at the terminal cursor and press Enter without changing focus. Start with a ready, empty shell prompt. Each Neovim instance remembers its runner. If it closes, use `open` to start another or `attach` to pick an existing one before sending again.
 
+If Rex did not confirm an `open`, look for the new terminal. Use `attach` if it appeared. Neorex asks before opening another.
+
+When `open` moves a runner that held focus in another Rex window, Rex keeps focus on the runner.
+
 ## Lua API
 
 The functions on `require("neorex")` return `nil, message` for invalid input and Rex errors. Errors in a custom picker or attachment callback propagate to its caller.

@@ -147,7 +147,7 @@ function M.attach(on_attach)
       return
     end
 
-    local reason = runner.terminal_error(editor, choice.id)
+    local reason = runner.terminal_error({ source = editor, block = choice.id })
     if reason then
       vim.notify(reason, vim.log.levels.WARN)
       return
@@ -196,7 +196,7 @@ function M.send(input)
   end
 
   local source = vim.env.REX_BLOCK
-  local err = runner.terminal_error(source, block)
+  local err = runner.terminal_error({ source = source, block = block })
   if err then
     if block == runner.selected() then
       err = err .. "\nChoose another runner with :Neorex runner attach or open."
