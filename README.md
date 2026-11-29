@@ -53,7 +53,7 @@ Pair the Ctrl-H/J/K/L mappings above with [the Rex bindings](examples/rex.lua) i
 
 ## Runner
 
-In a Rex pane, `:Neorex runner run` remembers a command. Use `run once` for a one-off or `send` for the current line or Visual selection.
+In a Rex pane, `:Neorex runner run` remembers a command. Use `run once` for a one-off, `:Neorex runner send` for the current line, or the `<leader>xl` mapping above for a Visual selection.
 
 Use `:Neorex runner open below`, or let `run` and `send` pick a terminal in the current Rex window. With just one choice, they attach right away. Both press Enter, so start with an empty shell prompt. If your runner closes, use `attach` or `open` before sending again.
 

@@ -653,6 +653,35 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
     def runner_command(self, action):
         return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
 
+    def install_rex_fault(self, script):
+        shim_dir = self.directory / "fault-bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "rex"
+        shim.write_text(f"""#!/bin/sh
+unset REX_BIN_DIR
+real_rex={shlex.quote(REX)}
+{script}
+exec "$real_rex" "$@"
+""")
+        shim.chmod(0o700)
+        self.lua("vim.fn.setenv('REX_BIN_DIR', _A)", str(shim_dir))
+
+    def open_keep_open_shell(self, anchor):
+        result = self.rex(
+            "split",
+            "-b",
+            anchor,
+            "--focus=false",
+            "--keep-open",
+            "--shell=none",
+            "--json",
+            "--",
+            "/bin/sh",
+            "-i",
+        )
+        (shell,) = json.loads(result)["block_ids"]
+        return shell
+
     def type_terminal(self, block, text):
         self.rex("send", "-s", "probe", "-b", block, text)
 
@@ -718,6 +747,65 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
 
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
+
+    def test_send_rejects_the_only_terminal_detached_during_discovery(self):
+        _, _, shell = self.editor_for_commands()
+        captured = self.capture_next_terminal_line(shell)
+        detached = shlex.quote(str(self.directory / "detached"))
+        target = shlex.quote(json.dumps({"block_id": shell}))
+        self.install_rex_fault(f"""
+if [ "$7" = com.superlogical.terminal.process ] && [ ! -f {detached} ]; then
+  process=$("$real_rex" "$@") || exit "$?"
+  "$real_rex" --autostart=false api call -s probe session.detach_block {target} >/dev/null || exit "$?"
+  touch {detached}
+  printf '%s\\n' "$process"
+  exit
+fi
+""")
+        self.lua("vim.fn.setline(1, _A)", "unexpected-input")
+
+        attached, *_ = json.loads(
+            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner send")
+        )
+
+        self.assertEqual(self.block_placements()[shell], "detached")
+        self.assertFalse(attached)
+        self.assert_rejected(self.send(text="unexpected-follow-up"))
+        self.type_terminal(shell, "barrier\r")
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"barrier")
+
+    def test_attach_rejects_the_only_terminal_that_exits_during_discovery(self):
+        _, source, sibling = self.editor_for_commands()
+        self.call("session.detach_block", block_id=sibling)
+        shell = self.open_keep_open_shell(source)
+        exited = shlex.quote(str(self.directory / "exited"))
+        block = shlex.quote(shell)
+        self.install_rex_fault(f"""
+if [ "$7" = com.superlogical.terminal.process ] && [ ! -f {exited} ]; then
+  process=$("$real_rex" "$@") || exit "$?"
+  "$real_rex" --autostart=false send-key -s probe -b {block} e x i t enter || exit "$?"
+  "$real_rex" --autostart=false wait -s probe --for 750ms {block} >/dev/null || exit "$?"
+  touch {exited}
+  printf '%s\\n' "$process"
+  exit
+fi
+""")
+
+        attached, *errors = json.loads(
+            self.lua("vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner attach")
+        )
+
+        self.assertEqual(self.block_placements()[shell], "placed")
+        self.assertEqual(
+            self.call("com.superlogical.terminal.process", block_id=shell)["last_exit"],
+            {"exit_code": 0},
+        )
+        self.assertFalse(attached)
+        self.assertIn("program has exited", errors[0])
+        self.assertEqual(
+            self.send(text="pwd"), {"error": "attach a Rex terminal first"}
+        )
 
     def test_explicit_attach_skips_a_terminal_whose_program_exited(self):
         _, source, runner = self.editor_with_mappings()
@@ -911,6 +999,34 @@ end
         self.assertEqual(self.editor("win_getid()"), window)
         self.assertEqual(self.editor("v:errmsg"), "")
 
+    def test_open_replaces_a_selected_terminal_whose_program_exited(self):
+        _, source, sibling = self.editor_for_commands()
+        self.call("session.detach_block", block_id=sibling)
+        runner = self.open_keep_open_shell(source)
+        self.runner_command("attach")
+        self.runner_command("focus")
+        wait_for(self.focus, runner)
+        self.rex("focus", "-s", "probe", source)
+        self.type_terminal(runner, "exit\r")
+        wait_for(
+            lambda: self.call("com.superlogical.terminal.process", block_id=runner)[
+                "last_exit"
+            ],
+            {"exit_code": 0},
+        )
+        original = self.block_placements()
+
+        self.runner_command("open below")
+
+        after = self.block_placements()
+        (replacement,) = after.keys() - original.keys()
+        self.assertEqual({block: after[block] for block in original}, original)
+        captured = self.capture_next_terminal_line(replacement)
+        self.assertEqual(self.send(text="recovered"), {"accepted": True})
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"recovered")
+        self.assertEqual(self.focus(), source)
+
     def test_close_removes_only_the_selected_runner(self):
         _, source, _ = self.editor_with_mappings()
         original = self.block_placements()
@@ -1044,22 +1160,7 @@ vim.keymap.set("n", "Q", "<cmd>Neorex runner send<cr>")
         wait_for(borders, (0.5, 0.35, runner, neighbor))
 
     def test_an_unconfirmed_open_can_recover_the_created_runner(self):
-        shim_dir = self.directory / "fault-bin"
-        shim_dir.mkdir()
-        shim = shim_dir / "rex"
-        real_rex = shlex.quote(REX)
-        shim.write_text(f"""#!/bin/sh
-unset REX_BIN_DIR
-if [ "$3" = split ]; then
-  {real_rex} "$@" > /dev/null || exit "$?"
-  exit 124
-fi
-exec {real_rex} "$@"
-""")
-        shim.chmod(0o700)
-        self.editor_for_commands(
-            f"vim.env.REX_BIN_DIR = {json.dumps(str(shim_dir))}\n"
-            + """
+        self.editor_for_commands("""
 vim.keymap.set("n", "O", "<cmd>Neorex runner open below<cr>")
 vim.ui.select = function(items, _, choose)
   for i, item in ipairs(items) do
@@ -1067,8 +1168,13 @@ vim.ui.select = function(items, _, choose)
   end
   error("runner missing from picker")
 end
-"""
-        )
+""")
+        self.install_rex_fault("""
+if [ "$3" = split ]; then
+  "$real_rex" "$@" > /dev/null || exit "$?"
+  exit 124
+fi
+""")
         original = self.block_placements()
         opened, error = json.loads(
             self.lua(
@@ -1089,6 +1195,48 @@ end
 
         wait_for(marker.is_file, True)
         self.assertEqual(self.block_placements(), after)
+
+    def test_open_can_retry_after_rex_fails_to_start(self):
+        self.editor_for_commands(
+            'vim.keymap.set("n", "O", "<cmd>Neorex runner open below<cr>")'
+        )
+        original = self.block_placements()
+        self.lua(
+            "(function() vim.g.rex_bin_dir = vim.env.REX_BIN_DIR; vim.env.REX_BIN_DIR = _A end)()",
+            str(self.directory / "missing-bin"),
+        )
+        opened, reason = json.loads(
+            self.lua(
+                "vim.json.encode({pcall(vim.cmd, _A)})", "Neorex runner open below"
+            )
+        )
+        self.assertFalse(opened)
+        self.assertIn("ENOENT", reason)
+        self.assertEqual(self.block_placements(), original)
+        self.lua("(function() vim.env.REX_BIN_DIR = vim.g.rex_bin_dir end)()", None)
+
+        self.lua('vim.api.nvim_feedkeys(vim.keycode(_A), "mx", false)', "O<Esc>")
+
+        self.assertEqual(len(self.block_placements().keys() - original.keys()), 1)
+
+    def test_lost_paste_reply_tells_the_user_to_check_the_runner(self):
+        _, _, runner = self.editor_for_commands()
+        self.install_rex_fault("""
+if [ "$7" = "block.event" ]; then
+  "$real_rex" "$@" > /dev/null || exit "$?"
+  exit 124
+fi
+""")
+        captured = self.capture_next_terminal_line(runner)
+
+        response = self.send(block=runner, text="pending-")
+
+        self.type_terminal(runner, "barrier\r")
+        wait_for(captured.is_file, True)
+        wait_for(captured.read_bytes, b"pending-barrier")
+        self.assert_rejected(response)
+        self.assertIn("did not confirm the paste", response["error"])
+        self.assertIn("Check the runner", response["error"])
 
 
 if __name__ == "__main__":

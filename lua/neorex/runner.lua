@@ -94,11 +94,25 @@ local function array(value)
   return value
 end
 
+local function optional_block_id(value)
+  if value == nil or value == vim.NIL then
+    return nil
+  end
+
+  assert(valid_block_id(value))
+  return value
+end
+
 local function terminals(output, editor)
   local window = vim.json.decode(output)
+  local tiled_zoom = optional_block_id(window.tiled_zoomed_block_id)
+  local zoom = optional_block_id(window.zoomed_block_id)
+  -- Rex also reports a focused tiled zoom as zoomed_block_id.
+  local floating_zoom = zoom ~= tiled_zoom and zoom
   local choices = {}
   local contains_editor = false
   for i, layer in ipairs(array(window.layers)) do
+    local zoomed = floating_zoom or (layer.kind == "tiled" and tiled_zoom)
     local paths = {}
     if layer.state ~= "minimized" and layer.layout ~= vim.NIL then
       positions(layer.layout, layer_position(layer, i), paths)
@@ -108,7 +122,12 @@ local function terminals(output, editor)
       local id = block.block_id
       if id == editor then
         contains_editor = true
-      elseif layer.state ~= "minimized" and id ~= vim.NIL and block.creator_name == "com.superlogical.terminal" then
+      elseif
+        layer.state ~= "minimized"
+        and (not zoomed or id == zoomed)
+        and id ~= vim.NIL
+        and block.creator_name == "com.superlogical.terminal"
+      then
         local path = assert(paths[id])
         local title = vim.fn.strtrans(block.label or "terminal")
         table.insert(choices, { id = id, title = title, label = (path == "" and "tiled" or path) .. " · " .. title })
@@ -120,11 +139,7 @@ local function terminals(output, editor)
   return choices, contains_editor
 end
 
-local function block_exists(editor, id)
-  if not id then
-    return false
-  end
-
+local function block_is_absent(editor, id)
   local output, err = rex.run({ "api", "call", "-s", editor, "session.list_blocks" })
   if not output then
     return nil, err
@@ -141,22 +156,41 @@ local function block_exists(editor, id)
     end
 
     if block.block_id == id then
-      return true
+      return false
     end
   end
 
-  return false
+  return true
+end
+
+local function running_terminal(editor, block)
+  local process, reason = terminal_status({ source = editor, block = block })
+  if not reason then
+    return process
+  end
+
+  if process then
+    return nil
+  end
+
+  local absent, lookup_error = block_is_absent(editor, block)
+  if absent then
+    return nil
+  end
+
+  return nil, lookup_error or reason
 end
 
 local function running_terminals(choices, editor)
   local running = {}
   local titles = {}
   for _, choice in ipairs(choices) do
-    local process, reason = terminal_status({ source = editor, block = choice.id })
-    if not process and block_exists(editor, choice.id) ~= false then
+    local process, reason = running_terminal(editor, choice.id)
+    if reason then
       return nil, reason
     end
-    if process and not reason then
+
+    if process then
       local foreground = process.foreground
       if type(foreground) == "table" and type(foreground.cwd) == "string" and foreground.cwd ~= "" then
         choice.cwd = vim.fn.strtrans(foreground.cwd)
@@ -217,14 +251,6 @@ function M.attach(options)
     return nil, reason
   end
 
-  local function attach_terminal(block)
-    select_runner(block)
-    if on_attach then
-      on_attach(block)
-    end
-    return true
-  end
-
   local function attach_visible_terminal(block)
     local _, reason = terminal_status({ source = editor, block = block })
     if reason then
@@ -235,23 +261,23 @@ function M.attach(options)
     if not current then
       return nil, inspect_reason
     end
+
     if not vim.iter(current):any(function(candidate)
       return candidate.id == block
     end) then
       return nil, "the chosen terminal is no longer visible in this Rex window"
     end
 
-    return attach_terminal(block)
+    select_runner(block)
+    if on_attach then
+      on_attach(block)
+    end
+    return true
   end
 
   if #choices == 1 then
     latest_picker = nil
-    local block = choices[1].id
-    local _, reason = terminal_status({ source = editor, block = block })
-    if reason then
-      return nil, reason
-    end
-    return attach_terminal(block)
+    return attach_visible_terminal(choices[1].id)
   end
 
   local picker_revision = selection_revision
@@ -305,14 +331,19 @@ local function submit_text(input)
   end
 
   local payload = vim.json.encode({ block_id = block, event = { type = "paste", payload = { text = text } } })
-  local pasted, paste_err = rex.request({ "api", "call", "-s", source, "block.event", "-" }, payload)
+  local recovery = "\nCheck the runner before sending again."
+  local pasted, paste_err, paste_failure = rex.run({ "api", "call", "-s", source, "block.event", "-" }, payload)
   if not pasted then
+    if paste_failure == "unconfirmed" then
+      return nil, "Rex did not confirm the paste: " .. paste_err .. recovery
+    end
+
     return nil, paste_err
   end
 
   local submitted, submit_err = rex.request({ "send-key", "-s", source, "-b", block, "enter" })
   if not submitted then
-    return nil, "Rex accepted the paste but did not confirm Enter: " .. tostring(submit_err)
+    return nil, "Rex accepted the paste but did not confirm Enter: " .. submit_err .. recovery
   end
 
   return true
@@ -354,19 +385,21 @@ function M.open(side)
 
   local editor = vim.env.REX_BLOCK
   local block = selected
-  local exists, lookup_err = block_exists(editor, block)
-  if exists == nil then
-    return nil, lookup_err
-  end
+  if block then
+    local process, reason = running_terminal(editor, block)
+    if reason then
+      return nil, reason
+    end
 
-  if exists then
-    return rex.call("session.move_block", {
-      block_id = block,
-      anchor_block_id = editor,
-      direction = side == "below" and "vertical" or "horizontal",
-      side = "after",
-      ratio = 1 - percent / 100,
-    })
+    if process then
+      return rex.call("session.move_block", {
+        block_id = block,
+        anchor_block_id = editor,
+        direction = side == "below" and "vertical" or "horizontal",
+        side = "after",
+        ratio = 1 - percent / 100,
+      })
+    end
   end
 
   if open_unconfirmed then
@@ -377,7 +410,7 @@ function M.open(side)
     end
   end
 
-  local output, err = rex.run({
+  local output, err, failure = rex.run({
     "split",
     "-b",
     editor,
@@ -389,7 +422,11 @@ function M.open(side)
     "--json",
   })
   if not output then
-    return unconfirmed_open(err)
+    if failure == "unconfirmed" then
+      return unconfirmed_open(err)
+    end
+
+    return nil, err
   end
 
   local ok, created = pcall(vim.json.decode, output)

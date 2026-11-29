@@ -149,8 +149,16 @@ local function names(items)
   return table.concat(matching(items, ""), "|")
 end
 
-function M.execute(args)
+function M.execute(args, has_range)
   local branch, action, argument = unpack(args)
+  if has_range then
+    if branch == "runner" and action == "send" then
+      return report("use a Visual mapping with <Cmd>Neorex runner send<CR> to send the selection")
+    end
+
+    return report("this command does not accept a line range")
+  end
+
   local actions = branches[branch]
   if not actions then
     return report("expected " .. names(branches))

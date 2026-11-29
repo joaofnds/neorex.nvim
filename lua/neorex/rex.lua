@@ -4,6 +4,9 @@ function M.inside()
   return (vim.env.REX_BLOCK or "") ~= "" and (vim.env.REX_SERVER or "") ~= ""
 end
 
+---@return string? output
+---@return string? error
+---@return "not_started"|"unconfirmed"|nil failure
 function M.run(args, stdin)
   local bin_dir = vim.env.REX_BIN_DIR
   local cli = "rex"
@@ -16,16 +19,16 @@ function M.run(args, stdin)
 
   local started, process = pcall(vim.system, argv, { stdin = stdin })
   if not started then
-    return nil, tostring(process)
+    return nil, tostring(process), "not_started"
   end
 
   local result = process:wait(1000)
   if not result or result.code == 124 then
-    return nil, "timed out waiting for rex"
+    return nil, "timed out waiting for rex", "unconfirmed"
   end
 
   if result.signal ~= 0 then
-    return nil, "rex terminated by signal " .. result.signal
+    return nil, "rex terminated by signal " .. result.signal, "unconfirmed"
   end
 
   if result.code ~= 0 then
@@ -34,7 +37,7 @@ function M.run(args, stdin)
       detail = "rex exited with code " .. result.code
     end
 
-    return nil, detail
+    return nil, detail, "unconfirmed"
   end
 
   return result.stdout

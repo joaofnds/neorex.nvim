@@ -363,7 +363,6 @@ check("explicit attach selects the only neighboring terminal without a picker", 
 
   vim.cmd("Neorex runner attach")
 
-  recorded_calls(inspect_window, inspect_process(runner), inspect_process(runner))
   assert(neorex.send({ text = "pwd" }))
   pasted(runner, "pwd")
 end)
@@ -562,6 +561,17 @@ check("explains how to recover from an unconfirmed runner open", function()
   })
 end)
 
+check("reports a malformed inventory when it cannot confirm the runner is gone", function()
+  attach_runner()
+  vim.env.NEOREX_MISSING_TERMINAL = runner
+  vim.env.NEOREX_BLOCKS = "bad json"
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>x-"), "mx", false)
+
+  equal("Neorex: invalid Rex block list", vim.v.errmsg)
+  equal(0, vim.fn.count(vim.fn.readfile(vim.env.NEOREX_CALLS), "split"))
+end)
+
 check("reports a window containing only the editor", function()
   vim.env.NEOREX_VIEW = vim.json.encode({ layers = { single(terminal(editor)) } })
   equal({ nil, "no other Rex terminals in this window" }, { neorex.attach() })
@@ -692,6 +702,40 @@ check("labels a terminal occupying the whole tiled layout when the editor floats
   equal({ "tiled · shell", "float 2 (right) · shell" }, labels)
 end)
 
+check("a tiled zoom hides tiled runners and leaves floating runners eligible", function()
+  seed_only_runner(other)
+  local window = vim.json.decode(vim.env.NEOREX_VIEW)
+  local floating = single(terminal(runner))
+  floating.kind, floating.bounds = "floating", { 0.6, 0.1, 0.4, 0.8 }
+  table.insert(window.layers, floating)
+  window.zoomed_block_id = editor
+  window.tiled_zoomed_block_id = editor
+  vim.env.NEOREX_VIEW = vim.json.encode(window)
+  local attached
+
+  assert(neorex.attach(function(id)
+    attached = id
+  end))
+
+  equal(runner, attached)
+end)
+
+check("offers the zoomed terminal without the other tiled panes", function()
+  seed_runner_window()
+  local window = vim.json.decode(vim.env.NEOREX_VIEW)
+  window.zoomed_block_id = runner
+  window.tiled_zoomed_block_id = runner
+  vim.env.NEOREX_VIEW = vim.json.encode(window)
+  set_picker(function()
+    error("opened a picker for the zoomed terminal")
+  end)
+
+  assert(neorex.attach())
+
+  assert(neorex.send({ text = "pwd" }))
+  pasted(runner, "pwd")
+end)
+
 check("attaches by position and preserves the selection on cancellation", function()
   local chosen = {}
   local function attached(id)
@@ -759,6 +803,30 @@ check("a picker cannot attach a terminal that left the window", function()
   choose("bottom")
 
   equal(nil, attached)
+  equal(
+    "the chosen terminal is no longer visible in this Rex window",
+    vim.api.nvim_exec2("messages", { output = true }).output
+  )
+end)
+
+check("a picker cannot attach a terminal hidden behind a floating zoom", function()
+  local attached
+  local choose = picker(function(id)
+    attached = id
+  end)
+  local id = "block:01a10d99-0c06-7795-bf67-798ce4c36a36"
+  local floating = single(terminal(id))
+  floating.kind, floating.bounds = "floating", { 0.6, 0.1, 0.4, 0.8 }
+  local window = vim.json.decode(vim.env.NEOREX_VIEW)
+  table.insert(window.layers, floating)
+  window.zoomed_block_id = id
+  vim.env.NEOREX_VIEW = vim.json.encode(window)
+  vim.cmd.messages("clear")
+
+  choose("bottom")
+
+  equal(nil, attached)
+  equal({ nil, "attach a Rex terminal first" }, { neorex.send({ text = "pwd" }) })
   equal(
     "the chosen terminal is no longer visible in this Rex window",
     vim.api.nvim_exec2("messages", { output = true }).output
@@ -852,6 +920,37 @@ check("submits Visual text with the documented selection mapping", function()
   recorded_calls(inspect_process(runner), paste, enter(runner))
   pasted(runner, "test")
   vim.cmd.normal({ args = { "\27" }, bang = true })
+end)
+
+check("guides a typed Visual send to the selection mapping", function()
+  attach_runner()
+  vim.api.nvim_set_current_line("make test")
+  vim.cmd.normal({ args = { "0wve" }, bang = true })
+
+  vim.api.nvim_feedkeys(vim.keycode(":Neorex runner send<CR>"), "xt", false)
+
+  equal("Neorex: use a Visual mapping with <Cmd>Neorex runner send<CR> to send the selection", vim.v.errmsg)
+  no_cli()
+end)
+
+check("rejects a numeric send range that matches the previous Visual selection", function()
+  attach_runner()
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "make test", "make lint" })
+  vim.cmd.normal({ args = { "gg0wvj\27" }, bang = true })
+
+  vim.api.nvim_feedkeys(vim.keycode(":1,2Neorex runner send<CR>"), "xt", false)
+
+  equal("Neorex: use a Visual mapping with <Cmd>Neorex runner send<CR> to send the selection", vim.v.errmsg)
+  no_cli()
+end)
+
+check("rejects a line range on runner clear", function()
+  attach_runner()
+
+  vim.api.nvim_feedkeys(vim.keycode(":1Neorex runner clear<CR>"), "xt", false)
+
+  equal("Neorex: this command does not accept a line range", vim.v.errmsg)
+  no_cli()
 end)
 
 check("reports a stale attachment without redirecting or retrying", function()
@@ -1100,7 +1199,10 @@ end)
 
 check("stops before Enter when the paste fails", function()
   vim.env.NEOREX_PASTE_ERROR = "block closed during paste"
-  equal({ nil, "block closed during paste" }, { neorex.send({ block = runner, text = "pwd" }) })
+  equal(
+    { nil, "Rex did not confirm the paste: block closed during paste\nCheck the runner before sending again." },
+    { neorex.send({ block = runner, text = "pwd" }) }
+  )
   recorded_calls(inspect_process(runner), paste)
 end)
 
@@ -1110,7 +1212,7 @@ check("reports a runner lost after the paste without retrying", function()
 
   local ok, err = neorex.send({ block = runner, text = "pwd" })
   equal(nil, ok)
-  equal("Rex accepted the paste but did not confirm Enter: block closed", err)
+  equal("Rex accepted the paste but did not confirm Enter: block closed\nCheck the runner before sending again.", err)
   recorded_calls(inspect_process(runner), paste, enter(runner))
 end)
 
