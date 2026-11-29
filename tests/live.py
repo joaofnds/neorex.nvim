@@ -1,5 +1,6 @@
 """Exercise the real key dispatcher and terminal writer on a private Rex server."""
 
+import functools
 import json
 import os
 import re
@@ -27,7 +28,31 @@ def wait_for(read, expected):
             return
         if time.monotonic() >= deadline:
             raise AssertionError(f"expected {expected!r}, last observed {value!r}")
-        time.sleep(0.02)
+        time.sleep(0.005)
+
+
+@functools.cache
+def nvim_runtime():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("REX_")}
+    for name in ("VIM", "VIMRUNTIME", "NVIM", "NVIM_APPNAME", "NVIM_LOG_FILE"):
+        env.pop(name, None)
+    return subprocess.check_output(
+        [
+            NVIM,
+            "--clean",
+            "-i",
+            "NONE",
+            "-n",
+            "--headless",
+            "+lua io.write(vim.env.VIMRUNTIME)",
+            "+qa",
+        ],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=4,
+        env=env,
+    )
 
 
 SIDE_BY_SIDE = 'vim.cmd("rightbelow vsplit")\nvim.cmd.wincmd("h")'
@@ -208,35 +233,75 @@ def isolated_env(directory, endpoint):
 
 
 class RexHarness(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         if not REX or not NVIM:
-            self.fail("Set REX_CLI to the rex executable and put nvim on PATH.")
-        self.directory = Path(
-            self.enterContext(tempfile.TemporaryDirectory(prefix="neorex-", dir="/tmp"))
-        )
-        socket = self.directory / "server.sock"
-        self.endpoint = "unix://" + str(socket)
-        self.env = isolated_env(self.directory, self.endpoint)
-        log = self.enterContext((self.directory / "server.log").open("w"))
+            raise AssertionError(
+                "Set REX_CLI to the rex executable and put nvim on PATH."
+            )
+        cls._server_temp = tempfile.TemporaryDirectory(prefix="neorex-", dir="/tmp")
+        cls.addClassCleanup(cls._server_temp.cleanup)
+        cls.server_directory = Path(cls._server_temp.name)
+        socket = cls.server_directory / "server.sock"
+        cls.endpoint = "unix://" + str(socket)
+        server_env = isolated_env(cls.server_directory, cls.endpoint)
+        log = (cls.server_directory / "server.log").open("w")
+        cls.addClassCleanup(log.close)
         server = subprocess.Popen(
             [
                 REX,
                 "server",
                 "run",
                 "--listen",
-                self.endpoint,
+                cls.endpoint,
                 "--restore=false",
                 "--state-dir",
-                str(self.directory / "rex-state"),
+                str(cls.server_directory / "rex-state"),
                 "--config",
                 str(ROOT / "examples/rex.lua"),
             ],
-            env=self.env,
+            env=server_env,
             stdout=log,
             stderr=log,
         )
-        self.addCleanup(stop_server, server)
+        cls.addClassCleanup(stop_server, server)
+        wrapped = cls.server_directory / ".nvim-wrapped"
+        shutil.copy2(Path(NVIM).resolve(), wrapped)
+        cls.editor_link = cls.server_directory / "my-editor"
+        cls.editor_link.symlink_to(wrapped)
         wait_for(socket.is_socket, True)
+
+    def setUp(self):
+        self.directory = Path(
+            self.enterContext(tempfile.TemporaryDirectory(prefix="neorex-", dir="/tmp"))
+        )
+        self.env = isolated_env(self.directory, self.endpoint)
+
+    def close_session(self, session_id, editor_socket=None):
+        if editor_socket is not None and editor_socket.is_socket():
+            try:
+                subprocess.run(
+                    [
+                        NVIM,
+                        "--server",
+                        str(editor_socket),
+                        "--remote-expr",
+                        'luaeval("vim.schedule(function() vim.cmd([[qa!]]) end)")',
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=0.5,
+                    env=self.env,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        result = self.run_rex("kill", session_id)
+        if result.returncode not in (0, 3):
+            raise subprocess.CalledProcessError(
+                result.returncode, result.args, result.stdout, result.stderr
+            )
 
     def rex(self, *args):
         return subprocess.check_output(
@@ -312,27 +377,17 @@ class RexHarness(unittest.TestCase):
             + config
             + "\nvim.g.probe_ready = true\n"
         )
-        wrapped = self.directory / ".nvim-wrapped"
-        shutil.copy2(Path(NVIM).resolve(), wrapped)
-        editor_link = self.directory / "my-editor"
-        editor_link.symlink_to(wrapped)
-        runtime = subprocess.check_output(
-            [
-                NVIM,
-                "--clean",
-                "-i",
-                "NONE",
-                "-n",
-                "--headless",
-                "+lua io.write(vim.env.VIMRUNTIME)",
-                "+qa",
-            ],
-            stdin=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=4,
-            env=self.env,
-        )
+        env_args = [
+            f"{key}={self.env[key]}"
+            for key in (
+                "HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "XDG_RUNTIME_DIR",
+            )
+        ]
         session = json.loads(
             self.rex(
                 "new",
@@ -341,8 +396,9 @@ class RexHarness(unittest.TestCase):
                 "probe",
                 "--",
                 "env",
-                "VIMRUNTIME=" + runtime,
-                str(editor_link),
+                "VIMRUNTIME=" + nvim_runtime(),
+                *env_args,
+                str(self.editor_link),
                 "--clean",
                 "-n",
                 "-i",
@@ -353,7 +409,7 @@ class RexHarness(unittest.TestCase):
                 str(init),
             )
         )
-        self.addCleanup(self.rex, "kill", session["session_id"])
+        self.addCleanup(self.close_session, session["session_id"], address)
         source = session["initial_windows"][0]["block_ids"][0]
         upper_shell = json.loads(
             self.rex(
@@ -407,6 +463,23 @@ class RexHarness(unittest.TestCase):
 
     def editor_for_commands(self, config=""):
         return self.editor_and_shell('vim.cmd.runtime("plugin/neorex.lua")\n' + config)
+
+    def editor_with_named_picker(self, label, command="ChooseNamedTerminal"):
+        return self.editor_for_commands(f"""
+vim.ui.select = function(items, options, choose)
+  vim.api.nvim_create_user_command({json.dumps(command)}, function()
+    for index, item in ipairs(items) do
+      if options.format_item(item):find({json.dumps(label)}, 1, true) then
+        return choose(item, index)
+      end
+    end
+    error({json.dumps(label + " missing from picker")})
+  end, {{}})
+end
+vim.notify = function(message, level)
+  if level == vim.log.levels.WARN then vim.g.warning = message end
+end
+""")
 
     def runner_command(self, action):
         return self.lua("vim.fn.execute(_A)", "Neorex runner " + action)
@@ -551,6 +624,23 @@ class RexWorkflows(RexHarness):
         nav.move("k", False, shell, top, 0)
         nav.move("j", True, nav.source, top, 0)
 
+    def test_focus_back_returns_to_previous_window_then_reverses_rex_focus(self):
+        nav, shell = self.navigation()
+        left = int(self.editor("win_getid()"))
+        right = int(self.editor("win_getid(winnr('l'))"))
+        nav.move("l", False, nav.source, right, 1)
+
+        self.rex("send-key", "-s", "probe", "-b", nav.source, "ctrl+\\")
+        self.assertEqual(nav.position_after_input(), Position(nav.source, left, 2))
+
+        nav.move("l", False, nav.source, right, 3)
+        nav.move("l", False, shell, right, 3)
+        nav.move("h", True, nav.source, right, 3)
+        self.lua("vim.cmd.only()", None)
+
+        self.rex("send-key", "-s", "probe", "-b", nav.source, "ctrl+\\")
+        wait_for(self.focus, shell)
+
     def test_observer_detects_a_return_key_delivered_to_the_busy_editor(self):
         nav, shell = self.navigation(
             extra="""
@@ -567,15 +657,15 @@ end)
         before = nav.position_after_input()
         self.assertEqual(before.entries, 1)
 
+        release = self.directory / "release"
+        self.addCleanup(release.touch)
         self.rex("send-key", "-s", "probe", "-b", nav.source, "f11")
-        try:
-            wait_for((self.directory / "holding").exists, True)
-            self.assertEqual(nav.dispatch("l"), [False])
-            # Deliberately deliver the return key to the wrong recipient.
-            self.rex("send-key", "-s", "probe", "-b", nav.source, "ctrl+h")
-            self.assertEqual(self.focus(), nav.source)
-        finally:
-            (self.directory / "release").touch()
+        wait_for((self.directory / "holding").exists, True)
+        self.assertEqual(nav.dispatch("l"), [False])
+        # Deliberately deliver the return key to the wrong recipient.
+        self.rex("send-key", "-s", "probe", "-b", nav.source, "ctrl+h")
+        self.assertEqual(self.focus(), nav.source)
+        release.touch()
 
         self.assertEqual(nav.position_after_input(), Position(shell, left, 2))
         self.assertEqual(self.editor("g:released"), "true")
@@ -695,8 +785,10 @@ end
 
         wait_for(lambda: len(self.picker_rows(source)), 2)
         rows = self.picker_rows(source)
-        if not all("shell" in label for _, label in rows):
-            raise AssertionError(f"expected two shells in the picker, got {rows!r}")
+        self.assertTrue(
+            all("shell" in label for _, label in rows),
+            f"expected two shells in the picker, got {rows!r}",
+        )
         (choice,) = [number for number, label in rows if "bottom" in label.lower()]
         self.rex("send-key", "-s", "probe", "-b", source, choice, "enter")
         wait_for(place, before)
@@ -988,21 +1080,7 @@ end
         self.assertEqual(self.block_placements(), {**original, runner: "detached"})
 
     def test_send_picker_rejects_a_terminal_detached_after_listing(self):
-        _, _, shell = self.editor_for_commands("""
-vim.ui.select = function(items, options, choose)
-  vim.api.nvim_create_user_command("ChooseProbeTerminal", function()
-    for index, item in ipairs(items) do
-      if options.format_item(item):find("detaching", 1, true) then
-        return choose(item, index)
-      end
-    end
-    error("detaching terminal missing from picker")
-  end, {})
-end
-vim.notify = function(message, level)
-  if level == vim.log.levels.WARN then vim.g.warning = message end
-end
-""")
+        _, _, shell = self.editor_with_named_picker("detaching", "ChooseProbeTerminal")
         (detaching,) = self.call(
             "session.new_split",
             anchor_id=shell,
@@ -1272,7 +1350,7 @@ class RexContract(RexHarness):
         session = json.loads(
             self.rex("new", "--shell=none", "--json", "probe", "--", "/bin/sh", "-i")
         )
-        self.addCleanup(self.rex, "kill", session["session_id"])
+        self.addCleanup(self.close_session, session["session_id"])
         return session["session_id"]
 
     def test_tiled_zoom_hides_tiled_siblings_and_leaves_floating_shells_eligible(self):
@@ -1312,21 +1390,9 @@ class RexContract(RexHarness):
         wait_for(captured.read_bytes, b"from-floating-zoom")
 
     def test_picker_refuses_a_tiled_sibling_hidden_behind_a_floating_zoom(self):
-        _, _, sibling = self.editor_for_commands("""
-vim.ui.select = function(items, options, choose)
-  vim.api.nvim_create_user_command("ChooseTiledSibling", function()
-    for index, item in ipairs(items) do
-      if options.format_item(item):find("tiled-sibling", 1, true) then
-        return choose(item, index)
-      end
-    end
-    error("tiled sibling missing from picker")
-  end, {})
-end
-vim.notify = function(message, level)
-  if level == vim.log.levels.WARN then vim.g.warning = message end
-end
-""")
+        _, _, sibling = self.editor_with_named_picker(
+            "tiled-sibling", "ChooseTiledSibling"
+        )
         self.rex("block", "rename", "-s", "probe", sibling, "tiled-sibling")
         floating = self.open_floating_shell()
         captured = self.capture_next_terminal_line(sibling)
