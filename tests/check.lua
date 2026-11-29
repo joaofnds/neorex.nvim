@@ -347,19 +347,40 @@ local function attach_runner()
   vim.fn.delete(vim.env.NEOREX_CALLS)
 end
 
-check("explicit attach selects the only neighboring terminal without a picker", function()
+local function seed_only_runner()
   local layout = { split = { direction = "horizontal", before = { block_id = editor }, after = { block_id = runner } } }
   vim.env.NEOREX_VIEW = vim.json.encode({
     layers = { { kind = "tiled", layout = layout, blocks = { terminal(editor), terminal(runner) } } },
   })
   set_picker(function()
-    error("explicit attach opened a one-item picker")
+    error("opened a one-item picker")
   end)
+end
+
+check("explicit attach selects the only neighboring terminal without a picker", function()
+  seed_only_runner()
 
   vim.cmd("Neorex runner attach")
 
   recorded_calls({ "window", "inspect", "-s", editor, "--json" }, inspect_process(runner), inspect_process(runner))
   assert(neorex.send({ text = "pwd" }))
+  pasted(runner, "pwd")
+end)
+
+check("run sends to the only eligible terminal without a picker", function()
+  seed_only_runner()
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xr") .. "pwd\r", "mx", false)
+
+  pasted(runner, "pwd")
+end)
+
+check("send submits the current line to the only eligible terminal without a picker", function()
+  seed_only_runner()
+  vim.api.nvim_set_current_line("pwd")
+
+  vim.api.nvim_feedkeys(vim.keycode("<Leader>xl"), "mx", false)
+
   pasted(runner, "pwd")
 end)
 
@@ -576,6 +597,8 @@ check("reports a failed Rex window lookup", function()
 end)
 
 check("uses Rex's horizontal presentation for an unknown split direction", function()
+  local floating = single(terminal(runner))
+  floating.kind, floating.bounds = "floating", { 0.6, 0.1, 0.4, 0.8 }
   vim.env.NEOREX_VIEW = vim.json.encode({
     layers = {
       {
@@ -583,6 +606,7 @@ check("uses Rex's horizontal presentation for an unknown split direction", funct
         layout = { split = { direction = "unknown", before = { block_id = editor }, after = { block_id = other } } },
         blocks = { terminal(editor), terminal(other) },
       },
+      floating,
     },
   })
   local labels
@@ -591,7 +615,7 @@ check("uses Rex's horizontal presentation for an unknown split direction", funct
   end)
 
   assert(neorex.attach())
-  equal({ "right · shell" }, labels)
+  equal({ "right · shell", "float 1 (right) · shell" }, labels)
 end)
 
 check("locates targets above an empty tiled layer", function()
@@ -599,8 +623,10 @@ check("locates targets above an empty tiled layer", function()
   floating.kind, floating.bounds = "floating", { 0.6, 0.1, 0.4, 0.8 }
   local origin = single(terminal(editor))
   origin.kind, origin.bounds = "floating", { 0, 0, 0.2, 0.2 }
+  local left = single(terminal(other))
+  left.kind, left.bounds = "floating", { 0, 0.3, 0.3, 0.5 }
   vim.env.NEOREX_VIEW = vim.json.encode({
-    layers = { { kind = "tiled", blocks = vim.NIL, layout = vim.NIL }, floating, origin },
+    layers = { { kind = "tiled", blocks = vim.NIL, layout = vim.NIL }, floating, origin, left },
   })
   local labels
   set_picker(function(items, opts)
@@ -608,7 +634,7 @@ check("locates targets above an empty tiled layer", function()
   end)
 
   assert(neorex.attach())
-  equal({ "float 1 (right) · shell" }, labels)
+  equal({ "float 1 (right) · shell", "float 3 (left) · shell" }, labels)
 end)
 
 check("locates same-name floating terminals in the window", function()

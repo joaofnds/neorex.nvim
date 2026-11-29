@@ -174,7 +174,7 @@ local function running_terminals(choices, editor)
   return running
 end
 
----@param options { select_single?: boolean, suggest_open?: boolean, on_attach?: fun(block: string) }
+---@param options { suggest_open?: boolean, on_attach?: fun(block: string) }
 function M.attach(options)
   local on_attach = options.on_attach
   if on_attach ~= nil and type(on_attach) ~= "function" then
@@ -225,7 +225,7 @@ function M.attach(options)
     return true
   end
 
-  if options.select_single and #choices == 1 then
+  if #choices == 1 then
     latest_picker = nil
     return attach_terminal(choices[1].id)
   end

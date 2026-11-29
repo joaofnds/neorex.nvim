@@ -50,7 +50,6 @@ local function with_runner(action)
   end
 
   return runner.attach({
-    select_single = false,
     suggest_open = true,
     on_attach = function(chosen)
       local _, err = action(chosen)
@@ -119,7 +118,7 @@ local branches = {
   runner = {
     attach = {
       run = function()
-        return runner.attach({ select_single = true, suggest_open = true })
+        return runner.attach({ suggest_open = true })
       end,
     },
     clear = { run = runner.clear },

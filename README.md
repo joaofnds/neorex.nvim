@@ -62,11 +62,11 @@ Outside Rex, movement stays inside Neovim. For macros that cross into Rex, wait 
 
 Use `:Neorex runner attach` to choose a running terminal in the current Rex window, or `:Neorex runner open below` to start one. Tab completes actions after `:Neorex runner`.
 
-For duplicate labels, the picker also shows the working directory when Rex reports it.
+When a command needs to choose a runner, Neorex attaches immediately if there’s one eligible terminal. With several, the picker shows their positions and labels. For duplicate labels it also shows the working directory when Rex reports it.
 
 | Command | Behavior |
 | --- | --- |
-| `:Neorex runner attach` | Attach immediately if there’s one eligible terminal. For several, choose by position and label in layout order. Canceling keeps the current runner. |
+| `:Neorex runner attach` | Choose a runner. Canceling the picker keeps the current runner. |
 | `:Neorex runner open {below\|right}` | Open a terminal beside Neovim or place the current runner there. |
 | `:Neorex runner run` | Pick a runner if needed. Prompt for a command on first use, then repeat it. |
 | `:Neorex runner run once` | Pick a runner if needed and prompt for a one-off. Keep the remembered command. |
@@ -92,7 +92,7 @@ The functions on `require("neorex")` return `nil, message` for invalid input and
 | Function | Behavior |
 | --- | --- |
 | `navigate(direction)` | Accepts `"left"`, `"down"`, `"up"`, or `"right"`. Returns `true` when Neovim accepts the window command or Rex accepts the focus request, even at the outer Rex edge. Returns `false` at an editor edge outside Rex. |
-| `attach([on_attach])` | Shows the runner picker. The optional callback receives the chosen block ID after Neorex checks that the terminal is available. Canceling or selecting an unavailable terminal skips the callback. Returns `true` after `vim.ui.select` returns, which can be before the choice arrives. |
+| `attach([on_attach])` | Attaches the only eligible terminal or opens the picker for several. The optional callback receives the block ID after attachment. Canceling or selecting an unavailable terminal skips the callback. Returns `true` after immediate attachment or after `vim.ui.select` returns, which can be before the choice arrives. |
 | `send({ text = command })` | Pastes UTF-8 text and then sends Enter to the attached runner. Returns `true` when Rex accepts both. Pass `block = id` to target a specific block for this call. |
 | `send_selection([id])` | Sends the active characterwise, linewise, or blockwise Visual region to the runner or the supplied block ID. A selection containing NUL returns an error. |
 

@@ -484,8 +484,6 @@ vim.notify = function(message, level)
 end
 """)
         self.rex("send-key", "-s", "probe", "-b", source, "shift+a")
-        wait_for(lambda: len(self.picker_rows(source)), 1)
-        self.rex("send-key", "-s", "probe", "-b", source, "1", "enter")
         wait_for(lambda: self.editor("get(g:, 'attached', '')"), runner)
 
         ending = json.loads(
@@ -688,13 +686,11 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
             split["ratio"],
         )
 
-    def test_run_with_no_runner_opens_the_picker_and_runs_in_the_chosen_terminal(self):
+    def test_run_auto_attaches_the_only_runner(self):
         _, source, _ = self.editor_with_mappings()
         marker = self.directory / "first-run"
 
         self.press_terminal(source, "space", "x", "r")
-        wait_for(lambda: "Attach Rex terminal:" in self.terminal_screen(source), True)
-        self.press_terminal(source, "1", "enter")
         wait_for(lambda: "Runner command:" in self.terminal_screen(source), True)
         self.type_terminal(source, f"touch {shlex.quote(str(marker))}")
         self.press_terminal(source, "enter")
@@ -702,31 +698,24 @@ dofile(vim.env.NEOREX_CHECKOUT .. "/tests/mappings.lua")
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
 
-    def test_send_with_no_runner_picks_a_terminal_and_keeps_editor_focus(self):
+    def test_send_auto_attaches_the_only_runner_and_keeps_editor_focus(self):
         _, source, _ = self.editor_with_mappings()
         marker = self.directory / "sent-line"
         self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
 
         self.press_terminal(source, "space", "x", "l")
-        wait_for(lambda: "Attach Rex terminal:" in self.terminal_screen(source), True)
-        self.press_terminal(source, "1", "enter")
 
         wait_for(marker.is_file, True)
         self.assertEqual(self.focus(), source)
 
     def test_explicit_attach_skips_a_terminal_whose_program_exited(self):
-        _, source, _ = self.editor_with_mappings()
+        _, source, runner = self.editor_with_mappings()
         self.exited_terminal_next_to(source)
         self.rex("focus", "-s", "probe", source)
         self.assertEqual(self.focus(), source)
-        marker = self.directory / "sent-after-attach"
-        self.lua("vim.fn.setline(1, _A)", f"touch {shlex.quote(str(marker))}")
+        self.press_terminal(source, "space", "x", "a", "space", "x", "g")
 
-        self.press_terminal(source, "space", "x", "a")
-        self.press_terminal(source, "space", "x", "l")
-
-        wait_for(marker.is_file, True)
-        self.assertEqual(self.focus(), source)
+        wait_for(self.focus, runner)
 
     def test_a_one_off_preserves_the_remembered_command(self):
         _, source, _ = self.editor_with_mappings()

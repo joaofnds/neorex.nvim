@@ -30,10 +30,10 @@ function M.navigate(direction)
 end
 
 ---@param on_attach? fun(block: string)
----@return boolean? opened
+---@return boolean? ok
 ---@return string? error
 function M.attach(on_attach)
-  return runner.attach({ select_single = false, suggest_open = false, on_attach = on_attach })
+  return runner.attach({ suggest_open = false, on_attach = on_attach })
 end
 
 ---@param input {block?: string, text: string}
